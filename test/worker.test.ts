@@ -4,6 +4,7 @@ import type { FeedEnv } from "../src/types";
 import { authenticate, resetVerifierCacheForTests } from "../src/auth";
 import worker from "../src/index";
 import { normalizeRoute } from "../src/routes";
+import { evaluatePreconditions } from "../src/preconditions";
 import feedIndex from "./fixtures/feed/index.json";
 import packageAssets from "./fixtures/assets-package/assets.json";
 import cloudflareConfig from "../cloudflare.config";
@@ -289,6 +290,37 @@ describe("private feed Worker", () => {
       method, headers: { Authorization: authorization, "If-Match": "*" }
     }));
     expect(missing.status).toBe(404);
+  });
+
+  it.each([
+    ["2026-12-20T00:00:00Z", "50", 2050],
+    ["2026-12-20T00:00:00Z", "76", 2076],
+    ["2026-12-20T00:00:00Z", "77", 1977],
+    ["2026-12-20T00:00:00Z", "49", 2049],
+    ["2026-12-20T00:00:00Z", "26", 2026],
+    ["2099-12-20T00:00:00Z", "00", 2100]
+  ])("interprets RFC 850 year %s / %s as %i", (now, shortYear, year) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
+    const date = `Saturday, 01-Jan-${shortYear} 00:00:00 GMT`;
+    const imf = `Sat, 01 Jan ${year} 00:00:00 GMT`;
+    const time = Date.parse(imf);
+    for (const [offset, modifiedStatus, unmodifiedStatus] of [
+      [-1000, 304, null],
+      [0, 304, null],
+      [1000, null, 412]
+    ] as const) {
+      const object = { uploaded: new Date(time + offset), httpEtag: '"fixture"' };
+      for (const [name, expected] of [
+        ["If-Modified-Since", modifiedStatus],
+        ["If-Unmodified-Since", unmodifiedStatus]
+      ] as const) {
+        const evaluate = (value: string) => evaluatePreconditions(request("index.json", {
+          headers: { [name]: value }
+        }), object);
+        expect(evaluate(date)).toBe(expected);
+        expect(evaluate(date)).toBe(evaluate(imf));
+      }
+    }
   });
 
   it("evaluates HEAD preconditions without calling R2 get", async () => {
