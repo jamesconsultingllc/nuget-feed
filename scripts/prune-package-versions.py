@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Plan or apply the coordinated five-version Sleet retention policy."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+VERSION_RE = re.compile(
+    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+    r"(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+
+
+class PlanError(ValueError):
+    """Raised when an incomplete or unsafe retention plan is requested."""
+
+
+def version_key(version: str) -> tuple[Any, ...]:
+    match = VERSION_RE.fullmatch(version)
+    if match is None:
+        raise PlanError(f"invalid SemVer 2 version: {version}")
+    major, minor, patch, revision, prerelease = match.groups()
+    release = tuple(int(part or 0) for part in (major, minor, patch, revision))
+    if prerelease is None:
+        return release, 1, ()
+
+    identifiers: list[tuple[int, int | str]] = []
+    for identifier in prerelease.split("."):
+        if identifier.isdigit():
+            identifiers.append((0, int(identifier)))
+        else:
+            identifiers.append((1, identifier.casefold()))
+    return release, 0, tuple(identifiers)
+
+
+def plan_prune(
+    inventory: dict[str, list[str]],
+    expected_ids: list[str],
+    pin: str,
+    max_versions: int = 5,
+    max_deletes: int = 10,
+) -> dict[str, Any]:
+    if not expected_ids or len(set(expected_ids)) != len(expected_ids):
+        raise PlanError("expected package IDs must be non-empty and unique")
+    if any(package_id not in inventory for package_id in expected_ids):
+        raise PlanError("inventory is missing an expected package ID")
+
+    versions_by_id: dict[str, set[str]] = {}
+    union: set[str] = set()
+    for package_id in expected_ids:
+        versions = inventory[package_id]
+        if not isinstance(versions, list) or not versions:
+            raise PlanError(f"inventory has no versions for {package_id}")
+        version_set = set(versions)
+        for version in version_set:
+            version_key(version)
+        versions_by_id[package_id] = version_set
+        union.update(version_set)
+
+    if pin not in union:
+        raise PlanError("pinned version is not present on the feed")
+
+    ordered = sorted(union, key=version_key, reverse=True)
+    newest = ordered[0]
+    if any(newest not in versions_by_id[package_id] for package_id in expected_ids):
+        raise PlanError("newest version is missing from one or more package IDs")
+
+    keep = {pin, newest}
+    for version in ordered:
+        if len(keep) >= max_versions:
+            break
+        keep.add(version)
+
+    if len(keep) > max_versions:
+        raise PlanError("protected versions exceed the configured retention limit")
+
+    deletes = [
+        {"id": package_id, "version": version}
+        for package_id in expected_ids
+        for version in sorted(versions_by_id[package_id] - keep, key=version_key)
+    ]
+    if any(item["version"] in {pin, newest} for item in deletes):
+        raise PlanError("plan would delete the pinned or newest version")
+    if len(deletes) > max_deletes:
+        raise PlanError(f"plan would delete more than {max_deletes} package versions")
+
+    return {
+        "pin": pin,
+        "newest": newest,
+        "keep": sorted(keep, key=version_key, reverse=True),
+        "deletes": deletes,
+    }
+
+
+def read_inventory(path: Path) -> tuple[dict[str, list[str]], list[str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise PlanError(f"cannot read inventory JSON: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("packages"), dict):
+        raise PlanError("inventory must contain a packages object")
+    packages = data["packages"]
+    if any(not isinstance(key, str) or not isinstance(value, list) for key, value in packages.items()):
+        raise PlanError("inventory packages must map IDs to version arrays")
+    expected_ids = data.get("package_ids", list(packages))
+    if not isinstance(expected_ids, list) or any(not isinstance(item, str) for item in expected_ids):
+        raise PlanError("inventory package_ids must be an array of strings")
+    return packages, expected_ids
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--inventory", required=True, type=Path)
+    parser.add_argument(
+        "--pin",
+        default="0.5.0-dev.424.g305b951",
+        help="Desktop pin (default: design's current pin)",
+    )
+    parser.add_argument("--config", type=Path, default=Path("eng/sleet.json"))
+    parser.add_argument("--apply", action="store_true", help="delete planned versions; default is dry-run")
+    args = parser.parse_args()
+
+    try:
+        inventory, package_ids = read_inventory(args.inventory)
+        plan = plan_prune(inventory, package_ids, args.pin)
+    except PlanError as error:
+        print(f"prune refused: {error}", file=sys.stderr)
+        return 2
+
+    print(json.dumps({**plan, "dry_run": not args.apply}, indent=2))
+    if not args.apply:
+        return 0
+
+    for item in plan["deletes"]:
+        command = [
+            "dotnet",
+            "sleet",
+            "delete",
+            "--config",
+            str(args.config),
+            "--id",
+            item["id"],
+            "--version",
+            item["version"],
+        ]
+        result = subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode != 0:
+            print(
+                f"prune stopped: sleet delete failed for {item['id']} {item['version']} "
+                f"(exit {result.returncode})",
+                file=sys.stderr,
+            )
+            return result.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

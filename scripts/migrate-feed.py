@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Validate a BaGetter export, then copy its packages into the Sleet feed."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def validate_export(root: Path) -> list[Path]:
+    export_root = root.resolve()
+    manifest_path = root / "manifest.json"
+    try:
+        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read export manifest: {error}") from error
+
+    entries = manifest.get("packages") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("manifest must contain a non-empty packages array")
+
+    files: list[Path] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("manifest package entries must be objects")
+        relative = entry.get("path")
+        expected = entry.get("sha512")
+        if not isinstance(relative, str) or not isinstance(expected, str):
+            raise ValueError("each manifest entry needs path and sha512")
+        package = Path(relative)
+        if package.is_absolute() or ".." in package.parts or package.suffix != ".nupkg":
+            raise ValueError(f"unsafe package path in manifest: {relative}")
+        normalized = package.as_posix()
+        if normalized in seen:
+            raise ValueError(f"duplicate package path in manifest: {normalized}")
+        seen.add(normalized)
+        source = root / package
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"package is missing or not a regular file: {normalized}")
+        try:
+            resolved_source = source.resolve(strict=True)
+            resolved_source.relative_to(export_root)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"package path escapes export directory: {normalized}") from error
+        digest = hashlib.sha512(resolved_source.read_bytes()).hexdigest().upper()
+        if digest != expected.upper():
+            raise ValueError(f"SHA-512 mismatch for {normalized}")
+        files.append(resolved_source)
+    return files
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--export-dir", required=True, type=Path)
+    parser.add_argument("--config", type=Path, default=Path("eng/sleet.json"))
+    parser.add_argument("--source", default="feed")
+    parser.add_argument("--apply", action="store_true", help="push and validate; default is dry-run")
+    args = parser.parse_args()
+
+    try:
+        files = validate_export(args.export_dir)
+    except ValueError as error:
+        print(f"migration refused: {error}", file=sys.stderr)
+        return 2
+
+    print(f"verified {len(files)} package files; dry_run={not args.apply}")
+    if not args.apply:
+        return 0
+    commands = [
+        ["dotnet", "sleet", "push", str(args.export_dir), "--config", str(args.config), "--source", args.source, "--skip-existing"],
+        ["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source],
+    ]
+    for command in commands:
+        result = subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode != 0:
+            print(f"migration stopped: {command[2]} failed (exit {result.returncode})", file=sys.stderr)
+            return result.returncode
+    print("migration copy and feed validation completed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
