@@ -38,9 +38,15 @@ def package_identity(path: Path) -> tuple[str, str]:
             if len(nuspecs) != 1 or nuspecs[0].file_size > 2 * 1024 * 1024:
                 raise ValueError("package must contain exactly one root nuspec of at most 2 MiB")
             root = ET.fromstring(archive.read(nuspecs[0]))
-        metadata = root.find("{*}metadata")
-        package_id = metadata.findtext("{*}id") if metadata is not None else None
-        version = metadata.findtext("{*}version") if metadata is not None else None
+        metadata = root.findall("{*}metadata")
+        if len(metadata) != 1:
+            raise ValueError("package must contain exactly one metadata element")
+        ids = metadata[0].findall("{*}id")
+        versions = metadata[0].findall("{*}version")
+        if len(ids) != 1 or len(versions) != 1:
+            raise ValueError("package must contain exactly one ID and version")
+        package_id = ids[0].text
+        version = versions[0].text
         if not package_id or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", package_id):
             raise ValueError("invalid package ID in nuspec")
         if not version:
@@ -87,7 +93,7 @@ def select_missing_packages(files: list[Path], config: Path, source: str) -> lis
             if allow_missing and status == 404:
                 return None
             raise ValueError(f"destination read failed (HTTP {status})") from error
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             raise ValueError("destination read failed") from error
 
     with fetch("index.json") as response:
@@ -172,6 +178,7 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
 
     files: list[Path] = []
     seen: set[str] = set()
+    folded_paths: set[str] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             raise ValueError("manifest package entries must be objects")
@@ -186,9 +193,10 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
             raise ValueError(f"unsafe package path in manifest: {relative}")
         normalized = package.as_posix()
         normalized_key = normalized.casefold()
-        if normalized_key in seen:
+        if normalized_key in folded_paths:
             raise ValueError(f"duplicate package path in manifest: {normalized}")
-        seen.add(normalized_key)
+        seen.add(normalized)
+        folded_paths.add(normalized_key)
         source = root / package
         if source.is_symlink() or not source.is_file():
             raise ValueError(f"package is missing or not a regular file: {normalized}")
@@ -209,16 +217,27 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
     def scan_error(error: OSError) -> None:
         raise ValueError(f"cannot scan export directory: {error}") from error
 
-    listed_paths = {path.relative_to(export_root).as_posix() for path in files}
-    for directory, directories, filenames in os.walk(root, followlinks=False, onerror=scan_error):
+    scanned: set[str] = set()
+    scanned_folded: dict[str, list[str]] = {}
+    for directory, directories, filenames in os.walk(export_root, followlinks=False, onerror=scan_error):
         for name in directories:
             if (Path(directory) / name).is_symlink():
                 raise ValueError("export contains a symlinked directory")
         for name in filenames:
             path = Path(directory) / name
-            relative = path.relative_to(root)
-            if path.suffix.casefold() == ".nupkg" and relative.as_posix() not in listed_paths:
-                raise ValueError(f"unlisted package in export: {relative}")
+            if path.suffix.casefold() == ".nupkg":
+                relative = path.relative_to(export_root).as_posix()
+                scanned.add(relative)
+                scanned_folded.setdefault(relative.casefold(), []).append(relative)
+    for paths in scanned_folded.values():
+        if len(paths) > 1:
+            raise ValueError(f"case-ambiguous package paths in export: {', '.join(sorted(paths))}")
+    unlisted = sorted(scanned - seen)
+    if unlisted:
+        raise ValueError(f"unlisted package in export: {', '.join(unlisted)}")
+    missing = sorted(seen - scanned)
+    if missing:
+        raise ValueError(f"manifest package path does not match export exactly: {', '.join(missing)}")
     return files
 
 

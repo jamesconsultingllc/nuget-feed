@@ -2,9 +2,11 @@
 
 import base64
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -547,6 +549,21 @@ class MigrationTests(unittest.TestCase):
             )
             self.assertEqual(migrate.validate_export(root), [package.resolve()])
 
+    def test_validates_relative_export_path_with_symlinked_ancestor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            parent = Path(temporary)
+            root = parent / "real" / "export"
+            root.mkdir(parents=True)
+            package = root / "listed.nupkg"
+            package.write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            self.make_symlink(parent / "alias", parent / "real", is_directory=True)
+            relative_root = Path(os.path.relpath(parent / "alias" / "export"))
+            self.assertFalse(relative_root.is_absolute())
+            self.assertEqual(migrate.validate_export(relative_root), [package.resolve()])
+
     def test_duplicate_manifest_keys_refuse_before_staging_or_push(self):
         samples = [
             '{"packages":[],"packages":[]}',
@@ -579,6 +596,45 @@ class MigrationTests(unittest.TestCase):
             ]}), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "duplicate package path"):
                 migrate.validate_export(root)
+
+    def test_refuses_case_ambiguous_files_even_if_only_one_is_listed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "listed.nupkg").write_bytes(b"fixture")
+            try:
+                with (root / "LISTED.nupkg").open("xb") as other:
+                    other.write(b"different fixture")
+                walk = migrate.os.walk
+            except FileExistsError:
+                def walk(path, **_kwargs):
+                    return iter([(str(path), [], ["manifest.json", "listed.nupkg", "LISTED.nupkg"])])
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(migrate.os, "walk", side_effect=walk), \
+                    patch.object(migrate.subprocess, "run") as run, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                self.assertEqual(migrate.main(), 2)
+            self.assertIn("case-ambiguous package paths", stderr.getvalue())
+            self.assertIn("listed.nupkg", stderr.getvalue())
+            self.assertIn("LISTED.nupkg", stderr.getvalue())
+            self.assertNotIn("different fixture", stderr.getvalue())
+            run.assert_not_called()
+
+    def test_manifest_path_must_match_scanned_case_exactly(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "listed.nupkg").write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            with patch.object(migrate.os, "walk", side_effect=lambda path, **_kwargs: iter([
+                (str(path), [], ["manifest.json", "LISTED.nupkg"])
+            ])):
+                with self.assertRaisesRegex(ValueError, "unlisted package.*LISTED.nupkg"):
+                    migrate.validate_export(root)
 
     def test_duplicate_sleet_config_keys_refuse_before_network_access(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -624,6 +680,38 @@ class MigrationTests(unittest.TestCase):
                             return_value=SimpleNamespace(open=open_request)):
                 with self.assertRaisesRegex(ValueError, "duplicate key in destination package index"):
                     migrate.select_missing_packages([package], config, "feed")
+
+    def test_package_identity_rejects_duplicate_nuspec_elements(self):
+        samples = [
+            "<metadata><id>A</id><id>B</id><version>1.0</version></metadata>",
+            "<metadata><id>A</id><version>1.0</version><version>2.0</version></metadata>",
+            "<metadata><id>A</id><version>1.0</version></metadata>"
+            "<metadata><id>B</id><version>2.0</version></metadata>",
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary) / "example.nupkg"
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    with zipfile.ZipFile(package, "w") as archive:
+                        archive.writestr("example.nuspec", f"<package>{sample}</package>")
+                    with self.assertRaisesRegex(ValueError, "exactly one"):
+                        migrate.package_identity(package)
+
+    def test_destination_http_protocol_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "sleet.json"
+            config.write_text(json.dumps({"sources": [
+                {"name": "feed", "baseURI": "https://feed.example/"}
+            ]}), encoding="utf-8")
+            def open_request(*_args, **_kwargs):
+                raise http.client.BadStatusLine("fixture")
+
+            opener = SimpleNamespace(open=open_request)
+            with patch.dict(migrate.os.environ, {
+                "NUGET_FEED_USERNAME": "test", "NUGET_FEED_PASSWORD": "fixture"
+            }), patch.object(migrate.urllib.request, "build_opener", return_value=opener):
+                with self.assertRaisesRegex(ValueError, "destination read failed"):
+                    migrate.select_missing_packages([], config, "feed")
 
     def test_hashes_packages_incrementally_in_both_validation_passes(self):
         with tempfile.TemporaryDirectory() as temporary:
