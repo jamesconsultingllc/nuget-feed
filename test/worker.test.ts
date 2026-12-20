@@ -1,0 +1,470 @@
+import { env, SELF } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeedEnv } from "../src/types";
+import { authenticate, resetVerifierCacheForTests } from "../src/auth";
+import worker from "../src/index";
+import { normalizeRoute } from "../src/routes";
+import feedIndex from "./fixtures/feed/index.json";
+import packageAssets from "./fixtures/assets-package/assets.json";
+import cloudflareConfig from "../cloudflare.config";
+
+const credentials = {
+  ci: "test-password",
+  pc: "other-password"
+};
+const verifierValues = [
+  "75debe37cf337e8eb877623d4ddcd2594f10f8784638618c5daeebca14681e4a",
+  "ceefcd005b987439cb918770f49fd3141064cc7e4c0e131799ac8901659d8703"
+];
+
+function basic(username: string, password: string): string {
+  return `Basic ${btoa(`${username}:${password}`)}`;
+}
+
+function request(path: string, options: RequestInit = {}): Request {
+  return new Request(`https://nuget.jamesconsulting.biz/${path}`, options);
+}
+
+const iconBytes = Uint8Array.from(atob(packageAssets.iconBase64), (byte) => byte.charCodeAt(0));
+const fixtureObjects: Record<string, string | Uint8Array> = {
+  "index.json": JSON.stringify(feedIndex),
+  "registration/anonymize.engine/index.json": "{}",
+  "registration/anonymize.engine/1.1.0.json": "{}",
+  "registration/_example/index.json": "{}",
+  "registration/_example/1.0.0.json": "{}",
+  "flatcontainer/anonymize.engine/index.json": '{"versions":["1.0.0","1.1.0"]}',
+  "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg": "fixture package",
+  "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.nuspec": "<package />",
+  "flatcontainer/_example/index.json": '{"versions":["1.0.0"]}',
+  "flatcontainer/_example/1.0.0/_example.1.0.0.nupkg": "underscore fixture package",
+  "flatcontainer/_example/1.0.0/_example.nuspec": "<package />",
+  "flatcontainer/example.assets/1.0.0/icon": iconBytes,
+  "flatcontainer/example.assets/1.0.0/readme": packageAssets.readme,
+  "search/query": '{"data":[]}',
+  "autocomplete/query": '{"data":[]}'
+};
+
+async function seedFeed(): Promise<void> {
+  for (const [key, value] of Object.entries(fixtureObjects)) {
+    await env.FEED.put(key, value, {
+      httpMetadata: { contentType: key.endsWith(".json") ? "application/json" : "application/octet-stream" }
+    });
+  }
+}
+
+describe("private feed Worker", () => {
+  beforeAll(seedFeed);
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    resetVerifierCacheForTests();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("uses the Free plan default CPU limit without an explicit limit", () => {
+    expect(cloudflareConfig.worker).not.toHaveProperty("limits");
+  });
+
+  it("challenges unauthenticated requests with a non-cacheable response", async () => {
+    const response = await SELF.fetch(request("index.json"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await response.text()).toBe("unauthorized");
+  });
+
+  it.each([
+    "Bearer abc",
+    "Basic !!!",
+    `Basic ${btoa("ci:\u00ff")}`,
+    `Basic ${btoa("missing-colon")}`,
+    `Basic ${btoa(`ci:${"x".repeat(513)}`)}`,
+    `Basic ${"A".repeat(1025)}`
+  ])("returns a uniform 401 for malformed credentials", async (authorization) => {
+    const response = await SELF.fetch(request("index.json", { headers: { Authorization: authorization } }));
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe("unauthorized");
+  });
+
+  it("does not distinguish unknown usernames from bad passwords", async () => {
+    const wrongPassword = await SELF.fetch(request("index.json", {
+      headers: { Authorization: basic("ci", "wrong") }
+    }));
+    const unknownUser = await SELF.fetch(request("index.json", {
+      headers: { Authorization: basic("absent", "wrong") }
+    }));
+    for (const response of [wrongPassword, unknownUser]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(await wrongPassword.text()).toBe(await unknownUser.text());
+  });
+
+  it("accepts both active credentials and revocation when a verifier is removed", async () => {
+    const activeEnv = env as unknown as FeedEnv;
+    for (const [username, password] of Object.entries(credentials)) {
+      expect((await authenticate(new Request("https://example.test", {
+        headers: { Authorization: basic(username, password) }
+      }), activeEnv)).result.ok).toBe(true);
+    }
+
+    const singleVerifierEnv: FeedEnv = {
+      ...activeEnv,
+      READ_VERIFIERS: JSON.stringify({ ci: verifierValues[0] })
+    };
+    resetVerifierCacheForTests();
+    const revoked = await authenticate(new Request("https://example.test", {
+      headers: { Authorization: basic("pc", credentials.pc) }
+    }), singleVerifierEnv);
+    expect(revoked.result.ok).toBe(false);
+  });
+
+  it("compares against every configured verifier without an early exit", async () => {
+    const subtle = crypto.subtle as SubtleCrypto & {
+      timingSafeEqual?: (left: ArrayBuffer, right: ArrayBuffer) => boolean;
+    };
+    if (subtle.timingSafeEqual === undefined) {
+      Object.defineProperty(subtle, "timingSafeEqual", {
+        configurable: true,
+        value: (left: ArrayBuffer, right: ArrayBuffer) => {
+          const a = new Uint8Array(left);
+          const b = new Uint8Array(right);
+          let diff = a.length ^ b.length;
+          for (let index = 0; index < Math.min(a.length, b.length); index += 1) diff |= a[index] ^ b[index];
+          return diff === 0;
+        }
+      });
+    }
+    const spy = vi.spyOn(subtle, "timingSafeEqual");
+    await SELF.fetch(request("index.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["", "{", "[]", "{}", '{"ci":"invalid"}'])(
+    "fails closed for invalid verifier config",
+    async (readVerifiers) => {
+    resetVerifierCacheForTests();
+    const result = await authenticate(
+      new Request("https://example.test"),
+      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv
+    );
+    expect(result.configured).toBe(false);
+    }
+  );
+
+  it.each(["PUT", "POST", "DELETE", "PATCH", "OPTIONS"])(
+    "rejects %s before touching R2",
+    async (method) => {
+      const get = vi.spyOn(env.FEED, "get");
+      const response = await SELF.fetch(request("index.json", { method }));
+      expect(response.status).toBe(405);
+      expect(response.headers.get("Allow")).toBe("GET, HEAD");
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(Object.keys(fixtureObjects))("serves allowed fixture resource %s", async (key) => {
+    const response = await SELF.fetch(request(key, {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status, key).toBe(200);
+    expect(response.headers.get("ETag")).toBeTruthy();
+    expect(response.headers.get("Content-Length")).toBe(String(fixtureObjects[key].length));
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    if (key.endsWith(".json") || key.endsWith(".nuspec") || key.startsWith("search/") || key.startsWith("autocomplete/")) {
+      expect(response.headers.get("Content-Type")).toBe(
+        key.endsWith(".nuspec") ? "application/octet-stream" : "application/json; charset=utf-8"
+      );
+    }
+  });
+
+  it("returns HEAD headers without a body", async () => {
+    const response = await SELF.fetch(request("index.json", {
+      method: "HEAD",
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("");
+    expect(response.headers.get("ETag")).toBeTruthy();
+  });
+
+  it("returns 304 for a matching conditional request", async () => {
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const first = await SELF.fetch(request("index.json", { headers }));
+    const etag = first.headers.get("ETag");
+    expect(etag).toBeTruthy();
+    const second = await SELF.fetch(request("index.json", {
+      headers: { ...headers, "If-None-Match": etag! }
+    }));
+    expect(second.status).toBe(304);
+    expect(second.headers.get("ETag")).toBe(etag);
+    expect(second.headers.get("Cache-Control")).toBe("private, no-store");
+
+    const packageKey = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
+    const packageResponse = await SELF.fetch(request(packageKey, { headers }));
+    const packageEtag = packageResponse.headers.get("ETag");
+    const packageNotModified = await SELF.fetch(request(packageKey, {
+      headers: { ...headers, "If-None-Match": packageEtag! }
+    }));
+    expect(packageNotModified.status).toBe(304);
+    expect(packageNotModified.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("prevents cached package responses from surviving credential revocation", async () => {
+    const key = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const packageResponse = await SELF.fetch(request(key, { headers }));
+    expect(packageResponse.status).toBe(200);
+    expect(packageResponse.headers.get("Cache-Control")).toBe("private, no-store");
+    const etag = packageResponse.headers.get("ETag");
+    expect(etag).toBeTruthy();
+
+    const conditional = await SELF.fetch(request(key, {
+      headers: { ...headers, "If-None-Match": etag! }
+    }));
+    expect(conditional.status).toBe(304);
+    expect(conditional.headers.get("Cache-Control")).toBe("private, no-store");
+
+    resetVerifierCacheForTests();
+    const revoked = await worker.fetch(request(key, { headers }), {
+      ...env,
+      READ_VERIFIERS: JSON.stringify({ pc: verifierValues[1] })
+    } as FeedEnv);
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("serves the package fixture's icon and readme but rejects neighboring paths", async () => {
+    for (const [asset, content] of Object.entries({
+      icon: iconBytes, readme: new TextEncoder().encode(packageAssets.readme)
+    })) {
+      const response = await SELF.fetch(request(`flatcontainer/example.assets/1.0.0/${asset}`, {
+        headers: { Authorization: basic("ci", credentials.ci) }
+      }));
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(content);
+    }
+    for (const name of ["icons", "readme.md", "icon.svg"]) {
+      expect(normalizeRoute(`/flatcontainer/example.assets/1.0.0/${name}`)).toBeNull();
+    }
+  });
+
+  it.each(["GET", "HEAD"])("evaluates conditional requests and precedence for %s", async (method) => {
+    const authorization = basic("ci", credentials.ci);
+    const first = await SELF.fetch(request("index.json", { headers: { Authorization: authorization } }));
+    const etag = first.headers.get("ETag")!;
+    const cases: Array<[Record<string, string>, number]> = [
+      [{ "If-Match": '"stale"' }, 412],
+      [{ "If-Match": `W/${etag}` }, 412],
+      [{ "If-Match": `"stale", ${etag}` }, 200],
+      [{ "If-Match": "*" }, 200],
+      [{ "If-None-Match": `W/${etag}` }, 304],
+      [{ "If-None-Match": "*" }, 304],
+      [{ "If-Match": '"stale"', "If-None-Match": etag }, 412],
+      [{ "If-Match": etag, "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 200],
+      [{ "If-None-Match": '"stale"', "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 412],
+      [{ "If-Unmodified-Since": "1970-01-01T00:00:00.000Z" }, 200],
+      [{ "If-Unmodified-Since": "Sat, 31 Feb 2024 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Saturday, 31-Feb-24 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Sat Feb 31 00:00:00 2024" }, 200],
+      [{ "If-Unmodified-Since": "Thu, 29 Feb 2024 00:00:00 GMT" }, 412],
+      [{ "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 304],
+      [{ "If-Modified-Since": "invalid" }, 200]
+    ];
+    for (const [conditions, status] of cases) {
+      const response = await SELF.fetch(request("index.json", {
+        method, headers: { Authorization: authorization, ...conditions }
+      }));
+      expect(response.status, JSON.stringify(conditions)).toBe(status);
+      if (status === 304) expect(response.headers.get("ETag")).toBe(etag);
+      if (status === 304 || method === "HEAD") expect(await response.text()).toBe("");
+      else if (status === 412) expect(await response.text()).toBe("precondition failed");
+      else await response.arrayBuffer();
+    }
+    const missing = await SELF.fetch(request("flatcontainer/missing/index.json", {
+      method, headers: { Authorization: authorization, "If-Match": "*" }
+    }));
+    expect(missing.status).toBe(404);
+  });
+
+  it("evaluates HEAD preconditions without calling R2 get", async () => {
+    const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
+    const object = await env.FEED.head("index.json");
+    const response = await worker.fetch(request("index.json", {
+      method: "HEAD",
+      headers: { Authorization: basic("ci", credentials.ci), "If-None-Match": object!.httpEtag }
+    }), env);
+    expect(response.status).toBe(304);
+    expect(get).not.toHaveBeenCalled();
+    expect(head).toHaveBeenCalledWith("index.json");
+  });
+
+  it("uses no-store caching and manual encoding for encoded package objects", async () => {
+    const key = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
+    await env.FEED.put(key, "encoded fixture", {
+      httpMetadata: { contentType: "application/octet-stream", contentEncoding: "gzip" }
+    });
+    const response = await SELF.fetch(request(key, {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.headers.get("Content-Encoding")).toBe("gzip");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    await env.FEED.put(key, fixtureObjects[key], {
+      httpMetadata: { contentType: "application/octet-stream" }
+    });
+  });
+
+  it("returns a no-store 404 for missing content", async () => {
+    const response = await SELF.fetch(request("flatcontainer/anonymize.engine/index.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(200);
+    const missing = await SELF.fetch(request("flatcontainer/unknown/index.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it.each([
+    ".feedlock",
+    "sleet.settings.json",
+    "catalog/x",
+    "badges/x",
+    "index.html",
+    "flatcontainer%2fanonymize.engine/index.json",
+    "flatcontainer//anonymize.engine/index.json",
+    "INDEX.JSON",
+    ""
+  ])("denies path %s without an R2 read", async (path) => {
+    const get = vi.spyOn(env.FEED, "get");
+    const response = await SELF.fetch(request(path, {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(404);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/../index.json",
+    "/%2e%2e/index.json",
+    "/flatcontainer\\anonymize.engine/index.json",
+    "/flatcontainer//anonymize.engine/index.json",
+    "/flatcontainer%2fanonymize.engine/index.json"
+  ])("rejects unsafe raw path %s", (path) => {
+    expect(normalizeRoute(path)).toBeNull();
+  });
+
+  it("allows underscores in package IDs and rejects build metadata in normalized paths", () => {
+    expect(normalizeRoute("/flatcontainer/a_b/index.json")?.key).toBe("flatcontainer/a_b/index.json");
+    expect(normalizeRoute("/flatcontainer/a_b/1.0.0/a_b.1.0.0.nupkg")?.requestClass).toBe("nupkg");
+    expect(normalizeRoute("/flatcontainer/a_b/1.0.0+build/a_b.1.0.0+build.nupkg")).toBeNull();
+  });
+
+  it("serves flat-container resources for package IDs and files starting with underscores", async () => {
+    const paths = [
+      "registration/_example/index.json",
+      "registration/_example/1.0.0.json",
+      "flatcontainer/_example/index.json",
+      "flatcontainer/_example/1.0.0/_example.1.0.0.nupkg",
+      "flatcontainer/_example/1.0.0/_example.nuspec"
+    ];
+    for (const path of paths) {
+      expect(normalizeRoute(`/${path}`)?.key).toBe(path);
+    }
+    for (const path of [
+      "/registration/_example/../index.json",
+      "/registration/_example/%2findex.json",
+      "/registration/_example/%2e%2e/index.json",
+      "/registration/_example/invalid%00.json"
+    ]) expect(normalizeRoute(path)).toBeNull();
+    for (const path of paths) {
+      const response = await SELF.fetch(request(path, {
+        headers: { Authorization: basic("ci", credentials.ci) }
+      }));
+      expect(response.status, path).toBe(200);
+    }
+  });
+
+  it("allows all feed index resource URLs", async () => {
+    const index = feedIndex as {
+      resources: Array<{ "@id": string; "@type": string }>;
+    };
+    for (const resource of index.resources) {
+      const base = new URL(resource["@id"]).pathname.slice(1);
+      const path = base.endsWith("/")
+        ? `${base}anonymize.engine/index.json`
+        : base;
+      const response = await SELF.fetch(request(path, {
+        headers: { Authorization: basic("ci", credentials.ci) }
+      }));
+      expect(response.status, path).toBe(200);
+    }
+  });
+
+  it("returns 503 when R2 throws", async () => {
+    const get = vi.spyOn(env.FEED, "get").mockRejectedValue(new Error("fixture failure"));
+    const response = await SELF.fetch(request("index.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    get.mockRestore();
+  });
+
+  it("rejects HTTP requests without a challenge", async () => {
+    const response = await worker.fetch(new Request("http://feed.example/index.json"), env);
+    expect(response.status).toBe(400);
+    expect(response.headers.has("WWW-Authenticate")).toBe(false);
+  });
+
+  it.each([undefined, "{", "{}"])(
+    "returns 500 for invalid auth configuration without reading R2",
+    async (readVerifiers) => {
+    const get = vi.spyOn(env.FEED, "get");
+    const response = await worker.fetch(
+      request("index.json"),
+      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get("WWW-Authenticate")).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    }
+  );
+
+  it("treats a missing verifier binding as misconfiguration", async () => {
+    resetVerifierCacheForTests();
+    const result = await authenticate(
+      new Request("https://example.test"),
+      { ...env, READ_VERIFIERS: undefined } as unknown as FeedEnv
+    );
+    expect(result.configured).toBe(false);
+  });
+
+  it("reports a missing FEED binding as a configuration error", async () => {
+    const logger = vi.spyOn(console, "log").mockImplementation(() => {});
+    const response = await worker.fetch(request("index.json"), { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv);
+    expect(response.status).toBe(500);
+    expect(response.headers.get("WWW-Authenticate")).toBeNull();
+    expect(JSON.parse(String(logger.mock.calls[0][0])).err).toBe("config");
+  });
+
+  it("logs only the allowlisted fields and never credential material", async () => {
+    const logger = vi.spyOn(console, "log").mockImplementation(() => {});
+    await SELF.fetch(request("index.json", {
+      headers: { Authorization: basic("ci", credentials.ci), "cf-ray": "fixture-ray" }
+    }));
+    const line = String(logger.mock.calls[0][0]);
+    const record = JSON.parse(line) as Record<string, unknown>;
+    expect(Object.keys(record).sort()).toEqual(["class", "err", "method", "ms", "ray", "reader", "status"]);
+    expect(record.reader).toBe("ci");
+    expect(record.ray).toBe("fixture-ray");
+    expect(line).not.toContain(credentials.ci);
+    expect(line).not.toContain(btoa(`ci:${credentials.ci}`));
+  });
+});
