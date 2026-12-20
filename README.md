@@ -22,13 +22,13 @@ Worker tests run in Cloudflare's Workers pool and seed an isolated local R2 buck
 
 Flat-container paths use normalized NuGet versions, which omit SemVer `+` build metadata; paths containing `+` are rejected. Package IDs may contain underscores.
 
-`cloudflare.config.ts` and `eng/sleet.json` contain configuration defaults and explicit placeholders. They are not deployed by CI. Replace the feed hostname, account ID, and bucket only after the owner has selected them and completed the checklist in [`docs/setup.md`](docs/setup.md). Sleet credentials are supplied at runtime through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config.
+The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.config.ts` sets its custom domain; `eng/sleet.json` uses the same base URI and resolves `$CLOUDFLARE_ACCOUNT_ID$` from the environment at runtime. Neither configuration is deployed by CI. Sleet credentials are supplied through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config. See [`docs/setup.md`](docs/setup.md) for owner setup.
 
 ## Retention and migration
 
-`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}` and requires `--pin` read from the current engine mirror. It fails closed for an absent pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer, and warns when the pin is outside the newest four. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
+`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}` and requires `--pin` read from the current engine mirror. The newest stable release and Desktop pin are protected and count toward the five-version limit. It fails closed for an absent pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer, and warns when the pin is outside the newest four. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
 
-`scripts/migrate-feed.py` verifies every `.nupkg` in a BaGetter export against `manifest.json` before it invokes `dotnet sleet push` and `dotnet sleet validate`. It only validates locally by default. `--apply` is deliberately explicit and requires an already configured Sleet source. Neither script is run by CI on pull requests.
+`scripts/migrate-feed.py` verifies every `.nupkg` in a BaGetter export against `manifest.json` before it invokes `dotnet sleet push` and `dotnet sleet validate`. It only validates locally by default. `--apply` is deliberately explicit and requires an already configured Sleet source; it checks available space before copying into a temporary staging directory. Set `--staging-dir` to an existing directory on a disk with sufficient free space. Neither script is run by CI on pull requests.
 
 ## CI
 

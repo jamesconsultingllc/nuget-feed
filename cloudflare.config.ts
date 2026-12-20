@@ -1,6 +1,6 @@
 import { bindings, defineConfig } from "cf/config";
 
-const feedHost = "nuget-feed.example.invalid";
+const feedHost = "nuget.jamesconsulting.biz";
 const bucketName = "nuget-feed";
 
 export default defineConfig({

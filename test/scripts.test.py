@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -50,6 +51,42 @@ class PruneTests(unittest.TestCase):
         plan = prune.plan_prune(self.inventory, self.ids, "1.3.0")
         self.assertEqual(set(plan["keep"]), set(self.versions[-5:]))
         self.assertEqual(len(plan["deletes"]), 2)
+
+    def test_keeps_stable_release_older_than_five_prereleases(self):
+        versions = ["1.0.0", "1.1.0+build"] + [f"2.0.0-rc.{i}" for i in range(1, 7)]
+        plan = prune.plan_prune({"A": versions}, ["A"], "2.0.0-rc.5")
+        self.assertEqual(plan["newest_stable"], "1.1.0+build")
+        self.assertEqual(plan["keep"], [
+            "2.0.0-rc.6", "2.0.0-rc.5", "2.0.0-rc.4", "2.0.0-rc.3", "1.1.0+build"
+        ])
+        self.assertEqual({item["version"] for item in plan["deletes"]},
+                         {"1.0.0", "2.0.0-rc.1", "2.0.0-rc.2"})
+
+    def test_pin_and_newest_stable_are_same_version(self):
+        versions = ["1.0.0"] + [f"2.0.0-rc.{i}" for i in range(1, 7)]
+        plan = prune.plan_prune({"A": versions}, ["A"], "1.0.0")
+        self.assertEqual(plan["keep"], [
+            "2.0.0-rc.6", "2.0.0-rc.5", "2.0.0-rc.4", "2.0.0-rc.3", "1.0.0"
+        ])
+
+    def test_without_stable_release_keeps_pin_and_newest_versions(self):
+        versions = [f"2.0.0-rc.{i}" for i in range(1, 8)]
+        plan = prune.plan_prune({"A": versions}, ["A"], "2.0.0-rc.1")
+        self.assertIsNone(plan["newest_stable"])
+        self.assertEqual(plan["keep"], [
+            "2.0.0-rc.7", "2.0.0-rc.6", "2.0.0-rc.5", "2.0.0-rc.4", "2.0.0-rc.1"
+        ])
+
+    def test_pin_and_stable_outside_newest_four_are_both_kept(self):
+        versions = ["1.0.0", "1.1.0-beta"] + [f"2.0.0-rc.{i}" for i in range(1, 7)]
+        inventory = {package_id: list(versions) for package_id in self.ids}
+        plan = prune.plan_prune(inventory, self.ids, "1.1.0-BETA")
+        self.assertEqual(plan["keep"], [
+            "2.0.0-rc.6", "2.0.0-rc.5", "2.0.0-rc.4", "1.1.0-beta", "1.0.0"
+        ])
+        self.assertTrue(plan["pin_outside_newest_four"])
+        self.assertEqual({item["version"] for item in plan["deletes"]},
+                         {"2.0.0-rc.1", "2.0.0-rc.2", "2.0.0-rc.3"})
 
     def test_uses_nuget_semver_prerelease_order_and_ignores_build_metadata(self):
         ordered = sorted(
@@ -182,7 +219,12 @@ class MigrationTests(unittest.TestCase):
             root = Path(temporary)
             target = root / "target.bin"
             target.write_bytes(b"fixture")
-            (root / "link.nupkg").symlink_to(target)
+            try:
+                (root / "link.nupkg").symlink_to(target)
+            except OSError as error:
+                if sys.platform != "win32":
+                    raise
+                self.skipTest(f"cannot create symlink on Windows: {error}")
             (root / "manifest.json").write_text(json.dumps({"packages": [{
                 "path": "link.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
             }]}), encoding="utf-8")
@@ -232,6 +274,48 @@ class MigrationTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(migrate.main(), 0)
             self.assertEqual(sleet.call_count, 2)
+
+    def test_staging_disk_space_is_checked_before_copy_or_push(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "listed.nupkg").write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(migrate.shutil, "disk_usage", return_value=SimpleNamespace(free=0)), \
+                    patch.object(migrate.shutil, "copyfile") as copy, \
+                    patch.object(migrate.subprocess, "run") as sleet, \
+                    redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.main(), 2)
+            self.assertIn("choose another --staging-dir", stderr.getvalue())
+            copy.assert_not_called()
+            sleet.assert_not_called()
+
+    def test_apply_uses_selected_staging_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            export = root / "export"
+            export.mkdir()
+            staging = root / "staging"
+            staging.mkdir()
+            (export / "listed.nupkg").write_bytes(b"fixture")
+            (export / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+
+            def run(command, **_kwargs):
+                if command[2] == "push":
+                    self.assertEqual(Path(command[3]).parent, staging)
+                    self.assertEqual(len(migrate.validate_export(Path(command[3]))), 1)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(sys, "argv", [
+                "migrate", "--export-dir", str(export), "--staging-dir", str(staging), "--apply"
+            ]), patch.object(migrate.subprocess, "run", side_effect=run), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.main(), 0)
 
 
 if __name__ == "__main__":

@@ -73,12 +73,18 @@ def plan_prune(
 
     ordered = sorted(union.values(), key=version_key, reverse=True)
     newest = ordered[0]
+    newest_stable = next(
+        (version for version in ordered if VERSION_RE.fullmatch(version).group(5) is None),
+        None,
+    )
     newest_key = newest.casefold()
     if any(newest_key not in {version.casefold() for version in versions_by_id[package_id]}
            for package_id in expected_ids):
         raise PlanError("newest version is missing from one or more package IDs")
 
     keep = {pin_key, newest_key}
+    if newest_stable is not None:
+        keep.add(newest_stable.casefold())
     for version in ordered:
         if len(keep) >= max_versions:
             break
@@ -95,14 +101,18 @@ def plan_prune(
             key=version_key,
         )
     ]
-    if any(item["version"].casefold() in {pin_key, newest_key} for item in deletes):
-        raise PlanError("plan would delete the pinned or newest version")
+    protected = {pin_key, newest_key}
+    if newest_stable is not None:
+        protected.add(newest_stable.casefold())
+    if any(item["version"].casefold() in protected for item in deletes):
+        raise PlanError("plan would delete a protected version")
     if len({item["version"].casefold() for item in deletes}) > max_deletes:
         raise PlanError(f"plan would delete more than {max_deletes} distinct versions")
 
     return {
         "pin": pin,
         "newest": newest,
+        "newest_stable": newest_stable,
         "keep": [version for version in ordered if version.casefold() in keep],
         "deletes": deletes,
         "pin_outside_newest_four": pin_key not in {version.casefold() for version in ordered[:4]},

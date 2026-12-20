@@ -20,7 +20,7 @@ function basic(username: string, password: string): string {
 }
 
 function request(path: string, options: RequestInit = {}): Request {
-  return new Request(`https://nuget-feed.example.invalid/${path}`, options);
+  return new Request(`https://nuget.jamesconsulting.biz/${path}`, options);
 }
 
 const fixtureObjects: Record<string, string> = {

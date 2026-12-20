@@ -75,6 +75,11 @@ def main() -> int:
     parser.add_argument("--export-dir", required=True, type=Path)
     parser.add_argument("--config", type=Path, default=Path("eng/sleet.json"))
     parser.add_argument("--source", default="feed")
+    parser.add_argument(
+        "--staging-dir",
+        type=Path,
+        help="existing directory for the temporary verified copy (default: system temp)",
+    )
     parser.add_argument("--apply", action="store_true", help="push and validate; default is dry-run")
     args = parser.parse_args()
 
@@ -87,15 +92,35 @@ def main() -> int:
     print(f"verified {len(files)} package files; dry_run={not args.apply}")
     if not args.apply:
         return 0
-    with tempfile.TemporaryDirectory(prefix="nuget-feed-migration-") as temporary:
+    try:
+        temporary_dir = tempfile.TemporaryDirectory(
+            prefix="nuget-feed-migration-", dir=args.staging_dir
+        )
+    except OSError as error:
+        print(f"migration refused: cannot create staging directory: {error}", file=sys.stderr)
+        return 2
+    with temporary_dir as temporary:
         staged = Path(temporary)
-        for source in files:
-            destination = staged / source.relative_to(args.export_dir.resolve())
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-        shutil.copyfile(args.export_dir / "manifest.json", staged / "manifest.json")
         try:
+            required = sum(source.stat().st_size for source in files)
+            required += (args.export_dir / "manifest.json").stat().st_size
+            available = shutil.disk_usage(staged).free
+            if available < required:
+                print(
+                    f"migration refused: staging needs {required} bytes but only "
+                    f"{available} bytes are free; choose another --staging-dir",
+                    file=sys.stderr,
+                )
+                return 2
+            for source in files:
+                destination = staged / source.relative_to(args.export_dir.resolve())
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            shutil.copyfile(args.export_dir / "manifest.json", staged / "manifest.json")
             validate_export(staged)
+        except OSError as error:
+            print(f"migration refused: staging failed: {error}", file=sys.stderr)
+            return 2
         except ValueError as error:
             print(f"migration refused: staged export validation failed: {error}", file=sys.stderr)
             return 2

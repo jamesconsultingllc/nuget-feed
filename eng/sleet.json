@@ -5,8 +5,8 @@
       "type": "s3",
       "provider": "r2",
       "bucketName": "nuget-feed",
-      "serviceURL": "https://<account-id>.r2.cloudflarestorage.com",
-      "baseURI": "https://nuget-feed.example.invalid/",
+      "serviceURL": "https://$CLOUDFLARE_ACCOUNT_ID$.r2.cloudflarestorage.com",
+      "baseURI": "https://nuget.jamesconsulting.biz/",
       "compress": false
     }
   ],
