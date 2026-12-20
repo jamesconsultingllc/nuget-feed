@@ -1,5 +1,6 @@
 import { authenticate } from "./auth";
 import { logRequest, deniedClass } from "./log";
+import { evaluatePreconditions } from "./preconditions";
 import { normalizeRoute } from "./routes";
 import { errorResponse, notModifiedResponse, objectResponse } from "./respond";
 import type { FeedEnv, RequestClass } from "./types";
@@ -50,18 +51,23 @@ export default {
             try {
               result = request.method === "HEAD"
                 ? await env.FEED.head(route.key)
-                : await env.FEED.get(route.key, { onlyIf: request.headers });
+                : await env.FEED.get(route.key);
             } catch {
               response = errorResponse(503, "service unavailable", { retry: true });
               err = "r2";
             }
             if (result !== undefined) {
-              if (result === null) {
+              const condition = result === null ? null : evaluatePreconditions(request, result);
+              if (condition === 412) {
+                if (result !== null && "body" in result) await result.body.cancel();
+                response = errorResponse(412, "precondition failed");
+              } else if (condition === 304 && result !== null) {
+                if ("body" in result) await result.body.cancel();
+                response = notModifiedResponse(route.key, result.httpEtag);
+              } else if (result === null) {
                 response = errorResponse(404, "not found");
-              } else if (request.method === "GET" && !("body" in result)) {
-                response = notModifiedResponse(route.key, result.httpEtag ?? "");
               } else {
-                response = objectResponse(route.key, result, request.method, request);
+                response = objectResponse(route.key, result, request.method);
               }
             }
           }

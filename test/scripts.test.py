@@ -1,5 +1,6 @@
 """Focused tests for the retention planner and migration-copy validator."""
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +102,43 @@ class PruneTests(unittest.TestCase):
         with self.assertRaisesRegex(prune.PlanError, "pinned version"):
             prune.plan_prune(self.inventory, self.ids, "9.0.0")
 
+    def test_partial_pin_refuses_apply_before_deleting(self):
+        self.inventory[self.ids[1]].remove("1.0.0")
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "inventory.json"
+            path.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["prune", "--inventory", str(path),
+                                           "--pin", "1.0.0", "--apply"]), \
+                    patch.object(prune.subprocess, "run") as run, redirect_stderr(stderr):
+                self.assertEqual(prune.main(), 2)
+            self.assertIn("pinned version is missing", stderr.getvalue())
+            run.assert_not_called()
+
+    def test_normalizes_pin_and_inventory_identity_before_deletion(self):
+        newest = [f"2.0.0-rc.{i}" for i in range(1, 7)]
+        inventory = {
+            "A": ["1.0.0", "1.1.0", *newest],
+            "B": ["1.0.0+build.7", "1.1.0.0", *newest],
+            "C": ["1.0.0.0", "1.1.0+build.8", *newest],
+        }
+        plan = prune.plan_prune(inventory, ["A", "B", "C"], "1.0.0+other")
+        self.assertEqual(len(plan["keep"]), 5)
+        self.assertEqual(plan["newest_stable"], "1.1.0")
+        self.assertTrue(all(prune.version_key(item["version"]) != prune.version_key("1.0.0")
+                            for item in plan["deletes"]))
+        self.assertTrue(all(prune.version_key(item["version"]) != prune.version_key("1.1.0")
+                            for item in plan["deletes"]))
+
+    def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
+        versions = ["1.0.0+build", "1.0.0.0", "1.1.0+build", "1.1.0.0"] + [
+            f"2.0.0-rc.{i}" for i in range(1, 6)
+        ]
+        plan = prune.plan_prune({"A": versions}, ["A"], "2.0.0-rc.5", max_deletes=2)
+        self.assertEqual(plan["newest_stable"], "1.1.0+build")
+        self.assertEqual([item["version"] for item in plan["deletes"]],
+                         ["1.0.0+build", "2.0.0-rc.1"])
+
     def test_fails_closed_when_newest_is_missing_from_any_package(self):
         self.inventory[self.ids[1]].remove("1.5.0")
         with self.assertRaisesRegex(prune.PlanError, "newest version is missing"):
@@ -157,6 +196,8 @@ class PruneTests(unittest.TestCase):
                         redirect_stderr(stderr), redirect_stdout(stdout):
                     self.assertEqual(prune.main(), 0)
                 self.assertEqual("warning:" in stderr.getvalue(), warned)
+                if warned:
+                    self.assertIn("newest stable release", stderr.getvalue())
 
     def test_rejects_missing_package_and_invalid_versions(self):
         with self.assertRaisesRegex(prune.PlanError, "missing an expected"):
@@ -175,6 +216,14 @@ class PruneTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.TestCase):
+    def make_symlink(self, link, target, is_directory=False):
+        try:
+            link.symlink_to(target, target_is_directory=is_directory)
+        except OSError as error:
+            if sys.platform != "win32":
+                raise
+            self.skipTest(f"cannot create symlink on Windows: {error}")
+
     def test_validates_export_hashes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -219,17 +268,85 @@ class MigrationTests(unittest.TestCase):
             root = Path(temporary)
             target = root / "target.bin"
             target.write_bytes(b"fixture")
-            try:
-                (root / "link.nupkg").symlink_to(target)
-            except OSError as error:
-                if sys.platform != "win32":
-                    raise
-                self.skipTest(f"cannot create symlink on Windows: {error}")
+            self.make_symlink(root / "link.nupkg", target)
             (root / "manifest.json").write_text(json.dumps({"packages": [{
                 "path": "link.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
             }]}), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "not a regular file"):
                 migrate.validate_export(root)
+
+    def test_rejects_symlinked_export_and_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            export = root / "export"
+            export.mkdir()
+            manifest = export / "manifest.json"
+            manifest.write_text('{"packages":[]}', encoding="utf-8")
+            self.make_symlink(root / "link", export, is_directory=True)
+            with self.assertRaisesRegex(ValueError, "non-symlink directory"):
+                migrate.validate_export(root / "link")
+            manifest.rename(export / "target.json")
+            self.make_symlink(manifest, export / "target.json")
+            with self.assertRaisesRegex(ValueError, "non-symlink regular file"):
+                migrate.validate_export(export)
+            manifest.unlink()
+            manifest.mkdir()
+            with self.assertRaisesRegex(ValueError, "non-symlink regular file"):
+                migrate.validate_export(export)
+
+    def test_rejects_legacy_symbol_packages(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "example.symbols.nupkg").write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "example.symbols.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "legacy symbol package"):
+                migrate.validate_export(root)
+
+    def test_staged_copy_uses_original_manifest_when_export_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "listed.nupkg"
+            manifest = root / "manifest.json"
+            package.write_bytes(b"original")
+            manifest.write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"original").hexdigest()
+            }]}), encoding="utf-8")
+            copyfile = migrate.shutil.copyfile
+
+            def change_then_copy(source, destination):
+                package.write_bytes(b"changed")
+                manifest.write_text(json.dumps({"packages": [{
+                    "path": "listed.nupkg", "sha512": hashlib.sha512(b"changed").hexdigest()
+                }]}), encoding="utf-8")
+                return copyfile(source, destination)
+
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(migrate.shutil, "copyfile", side_effect=change_then_copy), \
+                    patch.object(migrate.subprocess, "run") as run, \
+                    redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.main(), 2)
+            self.assertIn("SHA-512 mismatch", stderr.getvalue())
+            run.assert_not_called()
+
+    def test_seed_instructions_use_manifest_checked_migration(self):
+        setup = (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
+        line = next(line for line in setup.splitlines() if "**O8 " in line)
+        self.assertIn("sleet init --config eng/sleet.json --source feed --set galleryenabled:false", line)
+        self.assertIn("scripts/migrate-feed.py --export-dir <export-dir>", line)
+        self.assertIn("--apply", line)
+        self.assertNotIn("sleet push", line)
+
+    def test_package_fixture_contains_icon_and_readme(self):
+        fixture = ROOT / "test" / "fixtures" / "assets-package"
+        assets = json.loads((fixture / "assets.json").read_text(encoding="utf-8"))
+        with zipfile.ZipFile(fixture / "example.assets.1.0.0.nupkg") as package:
+            self.assertEqual(package.read("icon.png"), base64.b64decode(assets["iconBase64"]))
+            self.assertEqual(package.read("readme.md"), assets["readme"].encode())
+            self.assertIn(b"<icon>icon.png</icon>", package.read("example.assets.nuspec"))
+            self.assertIn(b"<readme>readme.md</readme>", package.read("example.assets.nuspec"))
 
     def test_rejects_extra_unlisted_package(self):
         with tempfile.TemporaryDirectory() as temporary:

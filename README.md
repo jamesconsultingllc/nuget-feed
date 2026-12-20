@@ -4,7 +4,7 @@ This repository contains the read-only Cloudflare Worker for the private NuGet f
 
 ## Local checks
 
-Requirements: Node.js 22, npm, Python 3.11+, and the Workers-compatible test runtime dependencies in `package-lock.json`.
+Requirements: Node.js 24, npm, Python 3.11+, and the Workers-compatible test runtime dependencies in `package-lock.json`.
 
 ```sh
 npm ci
@@ -26,7 +26,7 @@ The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.c
 
 ## Retention and migration
 
-`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}` and requires `--pin` read from the current engine mirror. The newest stable release and Desktop pin are protected and count toward the five-version limit. It fails closed for an absent pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer, and warns when the pin is outside the newest four. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
+`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}` and requires `--pin` read from the current engine mirror. The newest stable release (if present) and Desktop pin are protected and count toward the five-version limit. It fails closed for a missing or incomplete pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer. It warns when the pin is outside the newest four, even though both remain protected. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
 
 `scripts/migrate-feed.py` verifies every `.nupkg` in a BaGetter export against `manifest.json` before it invokes `dotnet sleet push` and `dotnet sleet validate`. It only validates locally by default. `--apply` is deliberately explicit and requires an already configured Sleet source; it checks available space before copying into a temporary staging directory. Set `--staging-dir` to an existing directory on a disk with sufficient free space. Neither script is run by CI on pull requests.
 

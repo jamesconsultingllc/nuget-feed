@@ -23,8 +23,7 @@ export function errorResponse(
 export function objectResponse(
   key: string,
   object: R2Object | R2ObjectBody,
-  method: "GET" | "HEAD",
-  request: Request
+  method: "GET" | "HEAD"
 ): Response {
   const headers = new Headers({
     ...baseHeaders,
@@ -35,10 +34,6 @@ export function objectResponse(
   if (object.httpEtag) headers.set("ETag", object.httpEtag);
   if (object.httpMetadata?.contentEncoding) {
     headers.set("Content-Encoding", object.httpMetadata.contentEncoding);
-  }
-
-  if (method === "GET" && object.httpEtag && request.headers.get("If-None-Match") === object.httpEtag) {
-    return new Response(null, { status: 304, headers });
   }
 
   const body = method === "HEAD" || !("body" in object) ? null : object.body;

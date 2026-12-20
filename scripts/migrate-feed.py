@@ -15,12 +15,27 @@ from pathlib import Path
 from typing import Any
 
 
-def validate_export(root: Path) -> list[Path]:
-    export_root = root.resolve()
+def read_manifest(root: Path) -> bytes:
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("export directory must be a non-symlink directory")
     manifest_path = root / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("manifest must be a non-symlink regular file")
     try:
-        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        return manifest_path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"cannot read export manifest: {error}") from error
+
+
+def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Path]:
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("export directory must be a non-symlink directory")
+    export_root = root.resolve()
+    if manifest_bytes is None:
+        manifest_bytes = read_manifest(root)
+    try:
+        manifest: Any = json.loads(manifest_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read export manifest: {error}") from error
 
     entries = manifest.get("packages") if isinstance(manifest, dict) else None
@@ -37,6 +52,8 @@ def validate_export(root: Path) -> list[Path]:
         if not isinstance(relative, str) or not isinstance(expected, str):
             raise ValueError("each manifest entry needs path and sha512")
         package = Path(relative)
+        if package.name.casefold().endswith(".symbols.nupkg"):
+            raise ValueError(f"legacy symbol package cannot be migrated: {relative}")
         if package.is_absolute() or ".." in package.parts or package.suffix != ".nupkg":
             raise ValueError(f"unsafe package path in manifest: {relative}")
         normalized = package.as_posix()
@@ -84,7 +101,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        files = validate_export(args.export_dir)
+        manifest_bytes = read_manifest(args.export_dir)
+        files = validate_export(args.export_dir, manifest_bytes)
     except ValueError as error:
         print(f"migration refused: {error}", file=sys.stderr)
         return 2
@@ -103,7 +121,7 @@ def main() -> int:
         staged = Path(temporary)
         try:
             required = sum(source.stat().st_size for source in files)
-            required += (args.export_dir / "manifest.json").stat().st_size
+            required += len(manifest_bytes)
             available = shutil.disk_usage(staged).free
             if available < required:
                 print(
@@ -116,8 +134,8 @@ def main() -> int:
                 destination = staged / source.relative_to(args.export_dir.resolve())
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
-            shutil.copyfile(args.export_dir / "manifest.json", staged / "manifest.json")
-            validate_export(staged)
+            (staged / "manifest.json").write_bytes(manifest_bytes)
+            validate_export(staged, manifest_bytes)
         except OSError as error:
             print(f"migration refused: staging failed: {error}", file=sys.stderr)
             return 2

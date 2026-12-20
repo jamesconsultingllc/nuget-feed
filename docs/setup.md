@@ -79,7 +79,7 @@ An example repository source entry (without credentials):
 
 For Sleet, set `CLOUDFLARE_ACCOUNT_ID` in the environment to the James Consulting LLC account ID before using `eng/sleet.json`; Sleet substitutes the token even when `--config` selects that file. Keep the ID out of the repository. No account selection or deployment is performed here.
 
-Before any destructive prune, the coordinator must integrate this repository's planner into the `anonymize` publish/prune workflow so both writers share `nuget-feed-write`. No standalone prune workflow is defined here because same-named GitHub concurrency groups in separate repositories do not serialize with each other.
+Before any destructive prune, the coordinator must integrate this repository's planner into the `anonymize` publish/prune workflow so both writers share `nuget-feed-write`. The warning that a pin is outside the newest four is informational: the pin and newest stable release (if present) remain protected and count toward the five-version limit. No standalone prune workflow is defined here because same-named GitHub concurrency groups in separate repositories do not serialize with each other.
 
 - [ ] Integrate apply-mode pruning into `anonymize`'s serialized publish/prune workflow and confirm the inventory is fresh before every run.
 
@@ -92,7 +92,7 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
 - [ ] **O6 — Run the qualification script.** Use a disposable bucket prefix or a second test bucket; verify Sleet locking, validation, deletion, and `forcePathStyle` behavior before production use.
 - [ ] **O7 — Freeze and export BaGetter.** Pause publish and prune workflows, export every package from a LAN machine, and keep the export archive and manifest offline.
-- [ ] **O8 — Seed and verify the feed.** Run `sleet init`, push the export with `--skip-existing`, validate it, and verify all package hashes against the Worker.
+- [ ] **O8 — Seed and verify the feed.** After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Then run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it verifies the manifest, pushes only the validated staging copy with `--skip-existing`, and runs Sleet validate. Verify every package hash through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly.
 - [ ] **O9 — Merge migration and resume publishing.** Merge the migration changes and resume publish workflows; verify the next dual-publish cycle and restore probe.
 - [ ] **O10 — Approve the consumer cutover.** Merge the config switch only after clean-cache restore passes on all four runner types.
 - [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config using the macOS steps above, then verify using `--no-cache`.

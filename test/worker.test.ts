@@ -5,6 +5,7 @@ import { authenticate, resetVerifierCacheForTests } from "../src/auth";
 import worker from "../src/index";
 import { normalizeRoute } from "../src/routes";
 import feedIndex from "./fixtures/feed/index.json";
+import packageAssets from "./fixtures/assets-package/assets.json";
 
 const credentials = {
   ci: "test-password",
@@ -23,13 +24,16 @@ function request(path: string, options: RequestInit = {}): Request {
   return new Request(`https://nuget.jamesconsulting.biz/${path}`, options);
 }
 
-const fixtureObjects: Record<string, string> = {
+const iconBytes = Uint8Array.from(atob(packageAssets.iconBase64), (byte) => byte.charCodeAt(0));
+const fixtureObjects: Record<string, string | Uint8Array> = {
   "index.json": JSON.stringify(feedIndex),
   "registration/anonymize.engine/index.json": "{}",
   "registration/anonymize.engine/1.1.0.json": "{}",
   "flatcontainer/anonymize.engine/index.json": '{"versions":["1.0.0","1.1.0"]}',
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg": "fixture package",
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.nuspec": "<package />",
+  "flatcontainer/example.assets/1.0.0/icon": iconBytes,
+  "flatcontainer/example.assets/1.0.0/readme": packageAssets.readme,
   "search/query": '{"data":[]}',
   "autocomplete/query": '{"data":[]}'
 };
@@ -203,6 +207,68 @@ describe("private feed Worker", () => {
     );
   });
 
+  it("serves the package fixture's icon and readme but rejects neighboring paths", async () => {
+    for (const [asset, content] of Object.entries({
+      icon: iconBytes, readme: new TextEncoder().encode(packageAssets.readme)
+    })) {
+      const response = await SELF.fetch(request(`flatcontainer/example.assets/1.0.0/${asset}`, {
+        headers: { Authorization: basic("ci", credentials.ci) }
+      }));
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(content);
+    }
+    for (const name of ["icons", "readme.md", "icon.svg"]) {
+      expect(normalizeRoute(`/flatcontainer/example.assets/1.0.0/${name}`)).toBeNull();
+    }
+  });
+
+  it.each(["GET", "HEAD"])("evaluates conditional requests and precedence for %s", async (method) => {
+    const authorization = basic("ci", credentials.ci);
+    const first = await SELF.fetch(request("index.json", { headers: { Authorization: authorization } }));
+    const etag = first.headers.get("ETag")!;
+    const cases: Array<[Record<string, string>, number]> = [
+      [{ "If-Match": '"stale"' }, 412],
+      [{ "If-Match": `W/${etag}` }, 412],
+      [{ "If-Match": `"stale", ${etag}` }, 200],
+      [{ "If-Match": "*" }, 200],
+      [{ "If-None-Match": `W/${etag}` }, 304],
+      [{ "If-None-Match": "*" }, 304],
+      [{ "If-Match": '"stale"', "If-None-Match": etag }, 412],
+      [{ "If-Match": etag, "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 200],
+      [{ "If-None-Match": '"stale"', "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 412],
+      [{ "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 304],
+      [{ "If-Modified-Since": "invalid" }, 200]
+    ];
+    for (const [conditions, status] of cases) {
+      const response = await SELF.fetch(request("index.json", {
+        method, headers: { Authorization: authorization, ...conditions }
+      }));
+      expect(response.status, JSON.stringify(conditions)).toBe(status);
+      if (status === 304) expect(response.headers.get("ETag")).toBe(etag);
+      if (status === 304 || method === "HEAD") expect(await response.text()).toBe("");
+      else if (status === 412) expect(await response.text()).toBe("precondition failed");
+      else await response.arrayBuffer();
+    }
+    const missing = await SELF.fetch(request("flatcontainer/missing/index.json", {
+      method, headers: { Authorization: authorization, "If-Match": "*" }
+    }));
+    expect(missing.status).toBe(404);
+  });
+
+  it("evaluates HEAD preconditions without calling R2 get", async () => {
+    const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
+    const object = await env.FEED.head("index.json");
+    const response = await worker.fetch(request("index.json", {
+      method: "HEAD",
+      headers: { Authorization: basic("ci", credentials.ci), "If-None-Match": object!.httpEtag }
+    }), env);
+    expect(response.status).toBe(304);
+    expect(get).not.toHaveBeenCalled();
+    expect(head).toHaveBeenCalledWith("index.json");
+  });
+
   it("uses immutable caching and manual encoding for encoded package objects", async () => {
     const key = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
     await env.FEED.put(key, "encoded fixture", {
@@ -266,7 +332,7 @@ describe("private feed Worker", () => {
   });
 
   it("allows all feed index resource URLs", async () => {
-    const index = JSON.parse(fixtureObjects["index.json"]) as {
+    const index = feedIndex as {
       resources: Array<{ "@id": string; "@type": string }>;
     };
     for (const resource of index.resources) {
