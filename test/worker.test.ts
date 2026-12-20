@@ -61,7 +61,7 @@ describe("private feed Worker", () => {
   it.each([
     "Bearer abc",
     "Basic !!!",
-    `Basic ${btoa("\u00ff")}`,
+    `Basic ${btoa("ci:\u00ff")}`,
     `Basic ${btoa("missing-colon")}`,
     `Basic ${btoa(`ci:${"x".repeat(513)}`)}`,
     `Basic ${"A".repeat(1025)}`
@@ -78,6 +78,11 @@ describe("private feed Worker", () => {
     const unknownUser = await SELF.fetch(request("index.json", {
       headers: { Authorization: basic("absent", "wrong") }
     }));
+    for (const response of [wrongPassword, unknownUser]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
     expect(await wrongPassword.text()).toBe(await unknownUser.text());
   });
 
@@ -254,6 +259,12 @@ describe("private feed Worker", () => {
     expect(normalizeRoute(path)).toBeNull();
   });
 
+  it("allows underscores in package IDs and rejects build metadata in normalized paths", () => {
+    expect(normalizeRoute("/flatcontainer/a_b/index.json")?.key).toBe("flatcontainer/a_b/index.json");
+    expect(normalizeRoute("/flatcontainer/a_b/1.0.0/a_b.1.0.0.nupkg")?.requestClass).toBe("nupkg");
+    expect(normalizeRoute("/flatcontainer/a_b/1.0.0+build/a_b.1.0.0+build.nupkg")).toBeNull();
+  });
+
   it("allows all feed index resource URLs", async () => {
     const index = JSON.parse(fixtureObjects["index.json"]) as {
       resources: Array<{ "@id": string; "@type": string }>;
@@ -307,6 +318,14 @@ describe("private feed Worker", () => {
       { ...env, READ_VERIFIERS: undefined } as unknown as FeedEnv
     );
     expect(result.configured).toBe(false);
+  });
+
+  it("reports a missing FEED binding as a configuration error", async () => {
+    const logger = vi.spyOn(console, "log").mockImplementation(() => {});
+    const response = await worker.fetch(request("index.json"), { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv);
+    expect(response.status).toBe(500);
+    expect(response.headers.get("WWW-Authenticate")).toBeNull();
+    expect(JSON.parse(String(logger.mock.calls[0][0])).err).toBe("config");
   });
 
   it("logs only the allowlisted fields and never credential material", async () => {

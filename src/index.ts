@@ -19,6 +19,9 @@ export default {
     } else if (request.method !== "GET" && request.method !== "HEAD") {
       response = errorResponse(405, "method not allowed", { allow: true });
       requestClass = "denied";
+    } else if (!env.FEED) {
+      response = errorResponse(500, "misconfigured");
+      err = "config";
     } else {
       let auth: Awaited<ReturnType<typeof authenticate>> | undefined;
       try {

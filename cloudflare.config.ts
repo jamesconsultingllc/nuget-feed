@@ -11,7 +11,7 @@ export default defineConfig({
     domains: [feedHost],
     workersDev: false,
     previewUrls: false,
-    observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
+    observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
     limits: { cpuMs: 10 },
     env: {
       FEED: bindings.r2({ name: bucketName }),

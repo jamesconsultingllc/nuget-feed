@@ -1,7 +1,7 @@
 import type { RequestClass, RouteResult } from "./types";
 
 const resourcePath = new RegExp(
-  "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9][a-z0-9._-]*/index\\.json|registration/[a-z0-9][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9][a-z0-9.-]*/index\\.json|flatcontainer/[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.-]*\\.(?:nupkg|nuspec))$"
+  "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9][a-z0-9._-]*/index\\.json|registration/[a-z0-9][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9][a-z0-9._-]*/index\\.json|flatcontainer/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*\\.(?:nupkg|nuspec))$"
 );
 
 function classify(key: string): RequestClass {
