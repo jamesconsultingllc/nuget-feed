@@ -143,11 +143,42 @@ class PruneTests(unittest.TestCase):
             "Formats.Email": complete,
         }
         plan = prune.plan_prune(inventory, list(inventory), "1.2.0+build")
-        self.assertEqual(plan["keep"], ["1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0"])
-        self.assertEqual(plan["partial_kept"], ["1.7.0", "1.5.5"])
-        self.assertEqual({item["version"] for item in plan["deletes"]}, {"0.9.0", "1.0.0"})
+        self.assertEqual(plan["keep"], ["1.6.0", "1.5.0", "1.4.0", "1.2.0"])
+        self.assertEqual(plan["partial_kept"], ["1.7.0"])
+        self.assertEqual({item["version"] for item in plan["deletes"]},
+                         {"0.9.0", "1.0.0", "1.3.0", "1.5.5"})
         self.assertFalse(any(prune.version_key(item["version"]) == prune.version_key("1.2.0")
                              for item in plan["deletes"]))
+        for package_id, versions in inventory.items():
+            remaining = set(versions) - {item["version"] for item in plan["deletes"]
+                                         if item["id"] == package_id}
+            self.assertLessEqual(len(remaining), 5)
+
+    def test_old_pin_plus_one_middle_partial_does_not_break_retention_cap(self):
+        complete = ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"]
+        inventory = {
+            "Engine": [*complete, "1.2.5"],
+            "Engine.Client": complete,
+        }
+        plan = prune.plan_prune(inventory, list(inventory), "1.0.0")
+        for package_id, versions in inventory.items():
+            deleted = {item["version"] for item in plan["deletes"] if item["id"] == package_id}
+            self.assertLessEqual(len(set(versions) - deleted), 5)
+        self.assertIn({"id": "Engine", "version": "1.2.5"}, plan["deletes"])
+        self.assertFalse(any(item["version"] == "1.0.0" for item in plan["deletes"]))
+
+    def test_two_middle_partial_publishes_are_deleted_to_preserve_cap(self):
+        complete = ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"]
+        inventory = {
+            "Engine": [*complete, "1.1.5", "1.2.5"],
+            "Engine.Client": complete,
+        }
+        plan = prune.plan_prune(inventory, list(inventory), "1.0.0")
+        partial_deletes = {item["version"] for item in plan["deletes"] if item["id"] == "Engine"}
+        self.assertTrue({"1.1.5", "1.2.5"}.issubset(partial_deletes))
+        for package_id, versions in inventory.items():
+            deleted = {item["version"] for item in plan["deletes"] if item["id"] == package_id}
+            self.assertLessEqual(len(set(versions) - deleted), 5)
 
     def test_matches_package_ids_case_insensitively_and_rejects_case_aliases(self):
         plan = prune.plan_prune(
@@ -193,7 +224,8 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(plan["newest_stable"], "1.1.0")
         self.assertIn("1.1.0", plan["keep"])
         self.assertNotIn("1.2.0", plan["keep"])
-        self.assertIn("1.2.0", plan["partial_kept"])
+        self.assertNotIn("1.2.0", plan["partial_kept"])
+        self.assertIn({"id": "Engine", "version": "1.2.0"}, plan["deletes"])
 
     def test_allows_one_deleted_version_across_eleven_packages(self):
         ids = [f"Package.{index}" for index in range(11)]

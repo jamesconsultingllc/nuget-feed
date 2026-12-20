@@ -102,22 +102,30 @@ def plan_prune(
         None,
     )
     newest_key = version_key(newest)
+    newest_complete_key = max(complete)
+    partial_by_id = {
+        package_id: {
+            identity for identity in versions_by_id[package_id]
+            if identity not in complete and identity > newest_complete_key
+        }
+        for package_id in expected_ids
+    }
+    partial_kept = set().union(*partial_by_id.values())
+    complete_limit = max_versions - max(map(len, partial_by_id.values()), default=0)
+
     keep = {pin_key, newest_key}
     if newest_stable is not None:
         keep.add(version_key(newest_stable))
+    if len(keep) > complete_limit:
+        raise PlanError("protected complete versions and in-progress partial versions exceed the retention limit")
     for version in ordered:
-        if len(keep) >= max_versions:
+        if len(keep) >= complete_limit:
             break
         keep.add(version_key(version))
 
-    if len(keep) > max_versions:
+    if len(keep) > complete_limit:
         raise PlanError("protected versions exceed the configured retention limit")
 
-    oldest_kept = min(keep)
-    partial_kept = {
-        identity for identity in union
-        if identity not in complete and identity >= oldest_kept
-    }
     deletes = [
         {"id": package_names[package_id], "version": version}
         for package_id in expected_ids
