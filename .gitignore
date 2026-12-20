@@ -1,0 +1,7 @@
+.secrets.json
+.dev.vars
+node_modules/
+coverage/
+.wrangler/
+__pycache__/
+*.py[cod]

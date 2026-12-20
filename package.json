@@ -1,0 +1,25 @@
+{
+  "name": "nuget-feed",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "cf build",
+    "lint": "eslint .",
+    "test": "vitest run --coverage && python3 test/scripts.test.py",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.0.0",
+    "@cloudflare/workers-types": "5.20261217.1",
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.10.1",
+    "@vitest/coverage-istanbul": "4.1.12",
+    "cf": "1.2.0",
+    "eslint": "10.17.0",
+    "globals": "16.5.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "4.1.12"
+  }
+}
