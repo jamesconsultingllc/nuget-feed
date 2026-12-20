@@ -14,23 +14,25 @@ npm test
 python3 test/scripts.test.py
 ```
 
-Worker tests run in Cloudflare's Workers pool and seed an isolated local R2 bucket from test fixtures. Credentials in tests are disposable fixtures; do not put real passwords, verifier values, or cloud credentials in this repository.
+Worker tests run in Cloudflare's Workers pool and seed an isolated local R2 bucket from test fixtures. `test/fixtures/feed/index.json` is a hand-written stand-in, not a Sleet-generated feed; its resource list still requires validation against Sleet 8.1.0. Credentials in tests are disposable fixtures; do not put real passwords, verifier values, or cloud credentials in this repository.
 
 ## Feed behavior
 
 `src/index.ts` enforces HTTPS, GET/HEAD-only access, read authentication, the resource allowlist, and safe R2 response handling. Reader secrets are represented by `READ_VERIFIERS`, a JSON object mapping reader IDs to SHA-256 digests of `id:password`. Logs contain only the fields listed in the design and never include request headers or query strings.
 
+Flat-container paths use normalized NuGet versions, which omit SemVer `+` build metadata; paths containing `+` are rejected. Package IDs may contain underscores.
+
 `cloudflare.config.ts` and `eng/sleet.json` contain configuration defaults and explicit placeholders. They are not deployed by CI. Replace the feed hostname, account ID, and bucket only after the owner has selected them and completed the checklist in [`docs/setup.md`](docs/setup.md). Sleet credentials are supplied at runtime through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config.
 
 ## Retention and migration
 
-`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}`. It fails closed for an absent pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Its pin default is the design's current Desktop pin and must be kept synchronized with the engine's mirror. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
+`scripts/prune-package-versions.py` accepts a JSON inventory shaped as `{"package_ids":["A"],"packages":{"A":["1.0.0"]}}` and requires `--pin` read from the current engine mirror. It fails closed for an absent pin, an incomplete newest coordinated version, an unsafe delete count, or invalid SemVer, and warns when the pin is outside the newest four. It prints a plan by default; `--apply` invokes `dotnet sleet delete` for each planned package/version. Restore the pinned tool manifest with `dotnet tool restore` before local apply operations.
 
 `scripts/migrate-feed.py` verifies every `.nupkg` in a BaGetter export against `manifest.json` before it invokes `dotnet sleet push` and `dotnet sleet validate`. It only validates locally by default. `--apply` is deliberately explicit and requires an already configured Sleet source. Neither script is run by CI on pull requests.
 
 ## CI
 
-Pull requests and pushes to `develop` run typecheck, lint, and Worker/script tests on `[self-hosted, Linux, X64]` with read-only repository permissions. CI never deploys the Worker or prunes the feed. Apply-mode retention must be integrated into the `anonymize` publish/prune workflow's shared `nuget-feed-write` concurrency group; this repository intentionally has no independent prune workflow because GitHub concurrency groups do not coordinate across repositories.
+Pull requests and pushes to `develop` or `main` run typecheck, lint, and Worker/script tests on GitHub-hosted `ubuntu-24.04` runners with read-only repository permissions and no secrets. This repository is public; no workflow may use home self-hosted runners. Any future job requiring secrets must run only on a push to `develop` or `main` or manual dispatch, behind a protected environment, never on a pull request. CI never deploys the Worker or prunes the feed. Apply-mode retention must be integrated into the `anonymize` publish/prune workflow's shared `nuget-feed-write` concurrency group; this repository intentionally has no independent prune workflow because GitHub concurrency groups do not coordinate across repositories.
 
 ## Owner setup
 

@@ -6,8 +6,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +55,18 @@ def validate_export(root: Path) -> list[Path]:
         if digest != expected.upper():
             raise ValueError(f"SHA-512 mismatch for {normalized}")
         files.append(resolved_source)
+
+    def scan_error(error: OSError) -> None:
+        raise ValueError(f"cannot scan export directory: {error}") from error
+
+    for directory, directories, filenames in os.walk(root, followlinks=False, onerror=scan_error):
+        for name in directories:
+            if (Path(directory) / name).is_symlink():
+                raise ValueError("export contains a symlinked directory")
+        for name in filenames:
+            path = Path(directory) / name
+            if path.suffix.casefold() == ".nupkg" and path.relative_to(root).as_posix() not in seen:
+                raise ValueError(f"unlisted package in export: {path.relative_to(root)}")
     return files
 
 
@@ -72,15 +87,27 @@ def main() -> int:
     print(f"verified {len(files)} package files; dry_run={not args.apply}")
     if not args.apply:
         return 0
-    commands = [
-        ["dotnet", "sleet", "push", str(args.export_dir), "--config", str(args.config), "--source", args.source, "--skip-existing"],
-        ["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source],
-    ]
-    for command in commands:
-        result = subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode != 0:
-            print(f"migration stopped: {command[2]} failed (exit {result.returncode})", file=sys.stderr)
-            return result.returncode
+    with tempfile.TemporaryDirectory(prefix="nuget-feed-migration-") as temporary:
+        staged = Path(temporary)
+        for source in files:
+            destination = staged / source.relative_to(args.export_dir.resolve())
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        shutil.copyfile(args.export_dir / "manifest.json", staged / "manifest.json")
+        try:
+            validate_export(staged)
+        except ValueError as error:
+            print(f"migration refused: staged export validation failed: {error}", file=sys.stderr)
+            return 2
+        commands = [
+            ["dotnet", "sleet", "push", str(staged), "--config", str(args.config), "--source", args.source, "--skip-existing"],
+            ["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source],
+        ]
+        for command in commands:
+            result = subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode != 0:
+                print(f"migration stopped: {command[2]} failed (exit {result.returncode})", file=sys.stderr)
+                return result.returncode
     print("migration copy and feed validation completed")
     return 0
 

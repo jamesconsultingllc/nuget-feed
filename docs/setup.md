@@ -11,11 +11,11 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 | Feed hostname and zone (Q4) | `nuget-feed.example.invalid` in `cloudflare.config.ts`; `https://nuget-feed.example.invalid/` in `eng/sleet.json` | Replace with the selected custom-domain host and confirm its Cloudflare zone before provisioning. |
 | Bucket name (O1) | `nuget-feed` (lowercase, no dots) | Confirm or replace before creating the bucket. |
 | R2 account ID | `<account-id>` placeholder in `eng/sleet.json` | Fill only in the owner-approved configuration after identifying the account. |
-| Desktop pin source (Q3) | Prune default `0.5.0-dev.424.g305b951`; manual synchronization with the engine mirror | Decide whether to add a cross-repository CI equality check or retain manual sync. The planner fails closed if this pin is absent. |
+| Desktop pin source (Q3) | No default; `--pin` must be read from the current engine mirror | Decide whether to add a cross-repository CI equality check or retain manual sync. The planner fails closed if the pin is missing or absent on the feed. |
 | Facets (Q2) | Stays on Azure Artifacts in phase 1 | Revisit only if its separate publisher can be safely moved. |
-| Environment protection (Q5) | Use the `nuget-feed` environment restricted to `develop` | Confirm the organization plan supports it; the design's fallback is repository secrets, with its same-repository PR exposure reviewed first. |
+| Environment protection (Q5) | Use a protected `nuget-feed` environment | Confirm availability and branch restrictions. The design's repository-secret fallback does not satisfy the public-repository owner decision; do not use it for jobs in this repo. |
 | Workers plan (Q6) | Workers Free; the design's traffic estimate fits its limits | Confirm or select Paid before production if the capacity assumption changes. Worker CPU cap is configured to 10 ms. |
-| Invocation logs (Q7) | Enabled, as recommended by the design | Verify Cloudflare does not record `Authorization`; disable invocation logs if it does. Application logs exclude credentials and request URLs. |
+| Invocation logs (Q7) | Disabled pending verification | Verify Cloudflare does not record `Authorization` before considering enabling invocation logs. Application logs exclude credentials and request URLs. |
 | BaGetter rollback window (Q8) | 14 days | Confirm before retirement. |
 | macOS credential storage (Q9) | NuGet user config with file mode `0600` | Approve the plaintext user-config approach or select the Keychain/environment alternative. |
 | Release retention question (Q1) | Resolved: at most five coordinated versions total; releases count, and Desktop pin counts toward five | No additional choice is required unless the owner changes the accepted rule. |
@@ -29,7 +29,7 @@ Before any destructive prune, the coordinator must integrate this repository's p
 ## Owner or coordinator steps from the design
 
 - [ ] **O1 — Choose host and bucket.** Answer the open questions, select the final `<feed-host>` and confirm the lowercase bucket name before the base URI is fixed.
-- [ ] **O2 — Create/push the private repository.** Create `jamesconsultingllc/nuget-feed` and submit this implementation through a pull request.
+- [ ] **O2 — Submit the implementation.** The owner says `jamesconsultingllc/nuget-feed` is now public; submit this implementation through a pull request under its ruleset.
 - [ ] **O3 — Provision R2.** Activate R2 if needed; create a private bucket with public access and `r2.dev` disabled; create an Account token restricted to Object Read & Write on this bucket and expiring in 12 months.
 - [ ] **O4 — Configure and deploy the Worker.** Generate each reader credential, set `READ_VERIFIERS` using a local secrets file that is never committed, deploy on the selected domain, enable Always Use HTTPS and HSTS, and add a WAF rate limit for 401 responses.
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
@@ -41,8 +41,16 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config, use `--store-password-in-clear-text` and mode `0600` on macOS only if approved, then verify using `--no-cache`.
 - [ ] **O12 — Configure Claude cloud.** Add the `claude-cloud` network secret for the selected hostname, remove obsolete BaGetter/LAN assumptions from setup scripts, and verify with a fresh session restore.
 - [ ] **O13 — Retire BaGetter after rollback.** After 14 days without BaGetter reads, merge its removal, delete `BAGETTER_API_KEY`, shut BaGetter down, and retain the export archive.
-- [ ] **O14 — Set operational reminders/schedule.** Add the R2 token expiry to `RUNBOOK.md` with a reminder 30 days beforehand, and schedule a daily restore probe on a self-hosted runner.
+- [ ] **O14 — Set operational reminders/schedule.** Add the R2 token expiry to `RUNBOOK.md` with a reminder 30 days beforehand, and schedule a daily restore probe in an appropriate private repository. This public repository must not use self-hosted runners.
 
 ## Owner decision from the final design
 
 - [ ] Confirm the Desktop pin bump policy: a scheduled self-hosted job in `anonymize-desktop` should open a PR for the newest feed version; only the coordinator merges it after normal gates. Keep the Desktop package pin and the engine's `AnonymizeDesktopPackageVersion` mirror synchronized until that automation exists.
+
+## Implementation gaps
+
+- [ ] `scripts/new-credential.mjs` is not implemented; credential generation remains an owner operation and needs a reviewed local helper.
+- [ ] `scripts/bagetter-export.py` is not implemented; a LAN-only exporter and manifest producer are required before migration.
+- [ ] `scripts/verify-feed.py` is not implemented; hash verification through the Worker is required before cutover.
+- [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability.
+- [ ] `RUNBOOK.md` is not implemented; token rotation, reader management, lock recovery, restore probing and backup recovery still need an operational runbook.

@@ -54,30 +54,35 @@ def plan_prune(
         raise PlanError("inventory is missing an expected package ID")
 
     versions_by_id: dict[str, set[str]] = {}
-    union: set[str] = set()
+    union: dict[str, str] = {}
     for package_id in expected_ids:
         versions = inventory[package_id]
         if not isinstance(versions, list) or not versions:
             raise PlanError(f"inventory has no versions for {package_id}")
+        if any(not isinstance(version, str) for version in versions):
+            raise PlanError(f"inventory contains a non-string version for {package_id}")
         version_set = set(versions)
         for version in version_set:
             version_key(version)
+            union.setdefault(version.casefold(), version)
         versions_by_id[package_id] = version_set
-        union.update(version_set)
 
-    if pin not in union:
+    pin_key = pin.casefold()
+    if pin_key not in union:
         raise PlanError("pinned version is not present on the feed")
 
-    ordered = sorted(union, key=version_key, reverse=True)
+    ordered = sorted(union.values(), key=version_key, reverse=True)
     newest = ordered[0]
-    if any(newest not in versions_by_id[package_id] for package_id in expected_ids):
+    newest_key = newest.casefold()
+    if any(newest_key not in {version.casefold() for version in versions_by_id[package_id]}
+           for package_id in expected_ids):
         raise PlanError("newest version is missing from one or more package IDs")
 
-    keep = {pin, newest}
+    keep = {pin_key, newest_key}
     for version in ordered:
         if len(keep) >= max_versions:
             break
-        keep.add(version)
+        keep.add(version.casefold())
 
     if len(keep) > max_versions:
         raise PlanError("protected versions exceed the configured retention limit")
@@ -85,18 +90,22 @@ def plan_prune(
     deletes = [
         {"id": package_id, "version": version}
         for package_id in expected_ids
-        for version in sorted(versions_by_id[package_id] - keep, key=version_key)
+        for version in sorted(
+            (version for version in versions_by_id[package_id] if version.casefold() not in keep),
+            key=version_key,
+        )
     ]
-    if any(item["version"] in {pin, newest} for item in deletes):
+    if any(item["version"].casefold() in {pin_key, newest_key} for item in deletes):
         raise PlanError("plan would delete the pinned or newest version")
-    if len(deletes) > max_deletes:
-        raise PlanError(f"plan would delete more than {max_deletes} package versions")
+    if len({item["version"].casefold() for item in deletes}) > max_deletes:
+        raise PlanError(f"plan would delete more than {max_deletes} distinct versions")
 
     return {
         "pin": pin,
         "newest": newest,
-        "keep": sorted(keep, key=version_key, reverse=True),
+        "keep": [version for version in ordered if version.casefold() in keep],
         "deletes": deletes,
+        "pin_outside_newest_four": pin_key not in {version.casefold() for version in ordered[:4]},
     }
 
 
@@ -119,11 +128,7 @@ def read_inventory(path: Path) -> tuple[dict[str, list[str]], list[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, type=Path)
-    parser.add_argument(
-        "--pin",
-        default="0.5.0-dev.424.g305b951",
-        help="Desktop pin (default: design's current pin)",
-    )
+    parser.add_argument("--pin", required=True, help="Desktop pin read from the current engine mirror")
     parser.add_argument("--config", type=Path, default=Path("eng/sleet.json"))
     parser.add_argument("--apply", action="store_true", help="delete planned versions; default is dry-run")
     args = parser.parse_args()
@@ -135,6 +140,8 @@ def main() -> int:
         print(f"prune refused: {error}", file=sys.stderr)
         return 2
 
+    if plan["pin_outside_newest_four"]:
+        print("warning: Desktop pin is not among the four newest feed versions", file=sys.stderr)
     print(json.dumps({**plan, "dry_run": not args.apply}, indent=2))
     if not args.apply:
         return 0
