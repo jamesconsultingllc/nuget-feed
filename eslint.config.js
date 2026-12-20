@@ -3,7 +3,7 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["node_modules/**", "coverage/**", ".wrangler/**"] },
+  { ignores: ["node_modules/**", "coverage/**", ".wrangler/**", ".cloudflare/**"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

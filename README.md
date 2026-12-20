@@ -22,7 +22,7 @@ Worker tests run in Cloudflare's Workers pool and seed an isolated local R2 buck
 
 Flat-container paths use normalized NuGet versions, which omit SemVer `+` build metadata; paths containing `+` are rejected. Package IDs may contain underscores.
 
-The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.config.ts` sets its custom domain; `eng/sleet.json` uses the same base URI and resolves `$CLOUDFLARE_ACCOUNT_ID$` from the environment at runtime. Neither configuration is deployed by CI. Sleet credentials are supplied through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config. See [`docs/setup.md`](docs/setup.md) for owner setup.
+The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.config.ts` sets its custom domain; `eng/sleet.json` uses the same base URI and resolves `$CLOUDFLARE_ACCOUNT_ID$` from the environment at runtime. The owner deploys through Cloudflare Workers Builds on `main`, not GitHub Actions. Sleet credentials are supplied through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config. See [`docs/setup.md`](docs/setup.md) for owner setup.
 
 ## Retention and migration
 
@@ -33,6 +33,8 @@ The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.c
 ## CI
 
 Pull requests and pushes to `develop` or `main` run typecheck, lint, and Worker/script tests on GitHub-hosted `ubuntu-24.04` runners with read-only repository permissions and no secrets. This repository is public; no workflow may use home self-hosted runners. Any future job requiring secrets must run only on a push to `develop` or `main` or manual dispatch, behind a protected environment, never on a pull request. CI never deploys the Worker or prunes the feed. Apply-mode retention must be integrated into the `anonymize` publish/prune workflow's shared `nuget-feed-write` concurrency group; this repository intentionally has no independent prune workflow because GitHub concurrency groups do not coordinate across repositories.
+
+Workers Builds installs with `npm ci --ignore-scripts` and deploys with `npx cf deploy`; disable preview and non-production builds because public preview URLs or unreviewed code with production bindings could expose the feed. Runtime verifier hashes belong in the Worker dashboard, not GitHub. The Sleet bucket-scoped R2 write token is separate from the Builds deployment token. On Workers Free, use reader passwords with at least 128 bits of entropy; an optional Free per-IP rate rule is subject to the hostname-filter limitation in [`docs/setup.md`](docs/setup.md).
 
 ## Owner setup
 

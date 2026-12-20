@@ -10,7 +10,7 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 |---|---|---|
 | Feed hostname and zone (Q4) | `nuget.jamesconsulting.biz` in the James Consulting LLC Cloudflare account | Deploy the custom domain only after provisioning is approved; the NuGet source is `https://nuget.jamesconsulting.biz/index.json`. |
 | Bucket name (O1) | `nuget-feed` (lowercase, no dots) | Confirm or replace before creating the bucket. |
-| R2 account ID | `eng/sleet.json` uses Sleet's `$CLOUDFLARE_ACCOUNT_ID$` token | Provide `CLOUDFLARE_ACCOUNT_ID` through the environment for Sleet; Worker deployment can select the account from the existing CLI login or the same environment variable. Do not commit the account ID. |
+| R2 account ID | `eng/sleet.json` uses Sleet's `$CLOUDFLARE_ACCOUNT_ID$` token | Provide `CLOUDFLARE_ACCOUNT_ID` to Sleet and, if needed, as a Workers Builds variable. Do not commit the account ID. |
 | Desktop pin source (Q3) | No default; `--pin` must be read from the current engine mirror | Decide whether to add a cross-repository CI equality check or retain manual sync. The planner fails closed if the pin is missing or absent on the feed. |
 | Facets (Q2) | Stays on Azure Artifacts in phase 1 | Revisit only if its separate publisher can be safely moved. |
 | Environment protection (Q5) | Use a protected `nuget-feed` environment | Confirm availability and branch restrictions. The design's repository-secret fallback does not satisfy the public-repository owner decision; do not use it for jobs in this repo. |
@@ -26,7 +26,25 @@ Bucket provisioning and the remaining owner-only actions still require approval.
 
 The Worker uses streaming R2 reads, no KV, and is configured for the Free Workers 10 ms CPU limit; Free allows 100,000 Worker requests per day. This design does not require **Workers Paid**, provided measured traffic and CPU remain within those limits. The R2 Standard free tier includes 10 GB-month, 1 million Class A and 10 million Class B operations per month; the design estimates roughly 3–3.6 GB-month. R2 requires activation with a payment method and can incur charges above its free allowance. Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
-**WAF exception:** the design's rate limit counting only 401 responses cannot be implemented on the Free WAF plan: Cloudflare lists response-code counting starting with Business. A Free path/IP rate limit counts all matching requests and can also block legitimate restores; it is not equivalent. The owner must select an acceptable alternative or WAF plan before O4. [WAF features by plan](https://developers.cloudflare.com/learning-paths/application-security/rate-limiting/features/).
+**Free-plan rate-limit fallback:**
+
+- Generate each `new-credential` password with a cryptographically secure random generator and at least 128 bits of entropy (the design specifies 32 random bytes, or 256 bits). This makes online brute-force guessing infeasible; the generator is not implemented yet (see implementation gaps).
+- Optionally add the Free plan's single rate-limiting rule for `nuget.jamesconsulting.biz`, counted by IP, **if hostname filtering is available**. Cloudflare currently lists only Path and Verified Bot filters on Free; do not assume Host filtering is available. If it is not, consider a path/IP rule only after assessing its effect on every hostname in the zone. It counts successful restores too and can block legitimate clients; select a threshold accordingly.
+- A rule counting only 401 responses is optional on a paid WAF plan supporting response-code counting (Cloudflare lists Business and above); it is not required by the Worker. [WAF features by plan](https://developers.cloudflare.com/waf/rate-limiting-rules/#availability).
+
+## Deploy with Workers Builds
+
+Owner-only dashboard setup in the James Consulting LLC Cloudflare account:
+
+1. In **Workers & Pages**, select the Worker named **`nuget-feed`**. Under **Settings > Builds**, choose **Connect**, connect GitHub, and select `jamesconsultingllc/nuget-feed`. The dashboard Worker name must exactly match `worker.name` in `cloudflare.config.ts`.
+2. In **Settings > Build > Branch control**, set the production branch to **`main`** and uncheck **Enable Preview Builds**. Disable any other non-production branch builds. Only `main` should trigger a Workers build or deploy.
+3. In **Settings > Build**, set the root directory to the repository root (`/`), **Build command** to `npm ci --ignore-scripts`, and **Deploy command** to `npx cf deploy`. Under **Build variables and secrets**, set `SKIP_DEPENDENCY_INSTALL=1` so the explicit install is the only dependency install, and set `NODE_VERSION=24`. If account selection requires it, set `CLOUDFLARE_ACCOUNT_ID` to the James Consulting LLC account ID there, never in the repository.
+4. Confirm the production custom domain is **`nuget.jamesconsulting.biz`**, the `FEED` binding targets the owner's private R2 bucket, and `workers.dev` and version URLs remain disabled. Set the runtime **secret** `READ_VERIFIERS` under **Settings > Variables and Secrets** to the JSON of credential hashes. Do not commit it, put it in GitHub, or set it as a build variable. Verify the secret remains configured after deployment.
+5. Workers Builds uses a build API token configured in Cloudflare, not a GitHub secret. Cloudflare can generate a user token automatically; review its permissions and restrict them to those needed for this Worker and its bindings. The separate R2 Account API token for Sleet in the private `anonymize` engine CI is scoped to **Object Read & Write** on this one bucket; it is not the Worker deployment token.
+
+Preview URLs are publicly reachable. A preview or non-production build can execute unreviewed PR or branch code; legacy preview models can use production settings, and a preview configured with the production R2 binding could expose the private feed. Newer Worker Previews use separate settings, but must still remain disabled for this public repository. `previewUrls: false` in the Worker config is not a substitute for disabling Builds previews in the dashboard.
+
+The repository pins `cf` and its Vite build tool. The `build` script is `cf build`; `npx cf deploy` builds before deployment and does not invoke that npm script. The dashboard's install command therefore prepares dependencies without an extra build. See Cloudflare's [Workers Builds settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), [branch control](https://developers.cloudflare.com/workers/ci-cd/builds/build-branches/), and [CLI build/deploy behavior](https://developers.cloudflare.com/cf/projects/). These steps do not run automatically from GitHub Actions, and no Cloudflare deploy token is needed in GitHub.
 
 ## macOS reader credentials
 
@@ -59,7 +77,7 @@ An example repository source entry (without credentials):
 <add key="jcfeed" value="https://nuget.jamesconsulting.biz/index.json" />
 ```
 
-For Sleet, set `CLOUDFLARE_ACCOUNT_ID` in the environment to the James Consulting LLC account ID before using `eng/sleet.json`; Sleet substitutes the token even when `--config` selects that file. Keep the ID out of the repository. Select the same account through the deployment CLI's existing login or its `CLOUDFLARE_ACCOUNT_ID` environment variable. No account selection or deployment is performed here.
+For Sleet, set `CLOUDFLARE_ACCOUNT_ID` in the environment to the James Consulting LLC account ID before using `eng/sleet.json`; Sleet substitutes the token even when `--config` selects that file. Keep the ID out of the repository. No account selection or deployment is performed here.
 
 Before any destructive prune, the coordinator must integrate this repository's planner into the `anonymize` publish/prune workflow so both writers share `nuget-feed-write`. No standalone prune workflow is defined here because same-named GitHub concurrency groups in separate repositories do not serialize with each other.
 
@@ -70,7 +88,7 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] **O1 — Confirm bucket.** The host is `nuget.jamesconsulting.biz`; confirm the lowercase bucket name and remaining open questions before provisioning.
 - [ ] **O2 — Submit the implementation.** The owner says `jamesconsultingllc/nuget-feed` is now public; submit this implementation through a pull request under its ruleset.
 - [ ] **O3 — Provision R2.** Activate R2 if needed; create a private bucket with public access and `r2.dev` disabled; create an Account token restricted to Object Read & Write on this bucket and expiring in 12 months.
-- [ ] **O4 — Configure and deploy the Worker.** Generate each reader credential, set `READ_VERIFIERS` using a local secrets file that is never committed, deploy on `nuget.jamesconsulting.biz`, enable Always Use HTTPS and HSTS, and resolve the WAF 401-rate-limit plan limitation above.
+- [ ] **O4 — Configure and deploy the Worker.** Generate strong reader credentials, set `READ_VERIFIERS` in the Worker dashboard, configure production-only Workers Builds as above, deploy on `nuget.jamesconsulting.biz`, enable Always Use HTTPS and HSTS, and consider the Free-plan rate-limit fallback.
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
 - [ ] **O6 — Run the qualification script.** Use a disposable bucket prefix or a second test bucket; verify Sleet locking, validation, deletion, and `forcePathStyle` behavior before production use.
 - [ ] **O7 — Freeze and export BaGetter.** Pause publish and prune workflows, export every package from a LAN machine, and keep the export archive and manifest offline.
