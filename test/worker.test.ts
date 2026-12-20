@@ -293,16 +293,28 @@ describe("private feed Worker", () => {
   });
 
   it.each([
-    ["2026-12-20T00:00:00Z", "50", 2050],
-    ["2026-12-20T00:00:00Z", "76", 2076],
-    ["2026-12-20T00:00:00Z", "77", 1977],
-    ["2026-12-20T00:00:00Z", "49", 2049],
-    ["2026-12-20T00:00:00Z", "26", 2026],
-    ["2099-12-20T00:00:00Z", "00", 2100]
-  ])("interprets RFC 850 year %s / %s as %i", (now, shortYear, year) => {
+    ["2026-12-20T00:00:00Z", "01-Jan-50 00:00:00", "01 Jan 2050 00:00:00"],
+    ["2026-12-20T00:00:00Z", "01-Jan-76 00:00:00", "01 Jan 2076 00:00:00"],
+    ["2026-12-20T00:00:00Z", "31-Dec-76 00:00:00", "31 Dec 1976 00:00:00"],
+    // The exact 50-year cutoff is included, not considered more than 50 years ahead.
+    ["2026-12-20T00:00:00Z", "20-Dec-76 00:00:00", "20 Dec 2076 00:00:00"],
+    ["2026-12-20T00:00:00Z", "01-Jan-77 00:00:00", "01 Jan 1977 00:00:00"],
+    ["2026-12-20T00:00:00Z", "01-Jan-49 00:00:00", "01 Jan 2049 00:00:00"],
+    ["2026-12-20T00:00:00Z", "01-Jan-26 00:00:00", "01 Jan 2026 00:00:00"],
+    ["2026-12-20T12:34:56Z", "20-Dec-76 12:34:55", "20 Dec 2076 12:34:55"],
+    ["2026-12-20T12:34:56Z", "20-Dec-76 12:34:56", "20 Dec 2076 12:34:56"],
+    ["2026-12-20T12:34:56Z", "20-Dec-76 12:34:57", "20 Dec 1976 12:34:57"],
+    ["2026-01-01T00:00:00Z", "31-Dec-76 00:00:00", "31 Dec 1976 00:00:00"],
+    ["2099-12-20T00:00:00Z", "01-Jan-49 00:00:00", "01 Jan 2149 00:00:00"],
+    ["2099-12-20T00:00:00Z", "01-Jan-00 00:00:00", "01 Jan 2100 00:00:00"],
+    ["2099-12-20T00:00:00Z", "01-Jan-50 00:00:00", "01 Jan 2050 00:00:00"],
+    ["2026-12-20T00:00:00Z", "29-Feb-28 00:00:00", "29 Feb 2028 00:00:00"],
+    ["2024-02-29T12:00:00Z", "28-Feb-74 12:00:00", "28 Feb 2074 12:00:00"],
+    ["2024-02-29T12:00:00Z", "01-Mar-74 00:00:00", "01 Mar 1974 00:00:00"]
+  ])("interprets RFC 850 date at %s: %s as %s", (now, shortDate, fullDate) => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
-    const date = `Saturday, 01-Jan-${shortYear} 00:00:00 GMT`;
-    const imf = `Sat, 01 Jan ${year} 00:00:00 GMT`;
+    const date = `Saturday, ${shortDate} GMT`;
+    const imf = `Sat, ${fullDate} GMT`;
     const time = Date.parse(imf);
     for (const [offset, modifiedStatus, unmodifiedStatus] of [
       [-1000, 304, null],
@@ -320,6 +332,16 @@ describe("private feed Worker", () => {
         expect(evaluate(date)).toBe(expected);
         expect(evaluate(date)).toBe(evaluate(imf));
       }
+    }
+  });
+
+  it("ignores an impossible RFC 850 leap day", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T00:00:00Z"));
+    const object = { uploaded: new Date("2026-01-01T00:00:00Z"), httpEtag: '"fixture"' };
+    for (const name of ["If-Modified-Since", "If-Unmodified-Since"]) {
+      expect(evaluatePreconditions(request("index.json", {
+        headers: { [name]: "Saturday, 29-Feb-27 00:00:00 GMT" }
+      }), object)).toBeNull();
     }
   });
 
