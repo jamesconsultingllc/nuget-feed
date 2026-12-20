@@ -209,15 +209,16 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
     def scan_error(error: OSError) -> None:
         raise ValueError(f"cannot scan export directory: {error}") from error
 
+    listed_paths = {path.relative_to(export_root).as_posix() for path in files}
     for directory, directories, filenames in os.walk(root, followlinks=False, onerror=scan_error):
         for name in directories:
             if (Path(directory) / name).is_symlink():
                 raise ValueError("export contains a symlinked directory")
         for name in filenames:
             path = Path(directory) / name
-            if (path.suffix.casefold() == ".nupkg"
-                    and path.relative_to(root).as_posix().casefold() not in seen):
-                raise ValueError(f"unlisted package in export: {path.relative_to(root)}")
+            relative = path.relative_to(root)
+            if path.suffix.casefold() == ".nupkg" and relative.as_posix() not in listed_paths:
+                raise ValueError(f"unlisted package in export: {relative}")
     return files
 
 
