@@ -69,7 +69,17 @@ unset password reader
 chmod 600 "$config"
 ```
 
-If `jcfeed` already exists in this user config, use `dotnet nuget update source jcfeed` with the same URL, credential and authentication flags instead of `add source`. The password is not typed into shell history, but appears briefly in the process arguments; run this on a trusted machine and never use shell tracing. Verify a restore with `dotnet restore <project> --no-cache --force`. If repository-level `<clear/>` prevents user-level credentials from applying, use the `NuGetPackageSourceCredentials_jcfeed` environment variable rather than modifying repository config.
+If `jcfeed` already exists in this user config, use `dotnet nuget update source jcfeed` with the same URL, credential and authentication flags instead of `add source`. The password is not typed into shell history, but appears briefly in the process arguments; run this on a trusted machine and never use shell tracing. If repository-level `<clear/>` prevents user-level credentials from applying, use the `NuGetPackageSourceCredentials_jcfeed` environment variable rather than modifying repository config.
+
+To verify credentials, select a project with a dependency and version available **only** from `jcfeed`. Confirm no configured fallback package folder, project restore property, alternate source, or preinstalled copy can provide that dependency. Then use a fresh, empty packages directory:
+
+```bash
+packages="$(mktemp -d)"
+dotnet restore "<project>" --packages "$packages" --no-http-cache --force \
+  -p:RestoreFallbackFolders= -p:RestoreAdditionalProjectFallbackFolders=
+```
+
+Confirm the restore downloads the private dependency from `jcfeed`; a successful restore without that evidence is not a credential check. Remove the temporary packages directory when finished. The local NuGet global packages folder and fallback folders can otherwise make a restore pass without contacting the feed.
 
 An example repository source entry (without credentials):
 
@@ -95,7 +105,7 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] **O8 — Seed and verify the feed.** After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Confirm the Worker in the source `baseURI` reads the same bucket as Sleet and keep all other writers paused. Set `NUGET_FEED_USERNAME` and `NUGET_FEED_PASSWORD` in the process environment to a Worker reader credential without recording it in shell history or logs. Run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it checks existing packages by hash, pushes missing packages without `--skip-existing` or `--force`, runs Sleet validate, and rechecks destination hashes. A mismatch or failed push stops the migration. Staging requires a filesystem supporting hard links; use `--staging-dir` to choose one with enough space. Unset the reader credential afterward. Verify every package hash independently through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly.
 - [ ] **O9 — Merge migration and resume publishing.** Merge the migration changes and resume publish workflows; verify the next dual-publish cycle and restore probe.
 - [ ] **O10 — Approve the consumer cutover.** Merge the config switch only after clean-cache restore passes on all four runner types.
-- [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config using the macOS steps above, then verify using `--no-cache`.
+- [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config using the macOS steps above, then use the fresh-packages-directory credential check above.
 - [ ] **O12 — Configure Claude cloud.** Add the `claude-cloud` network secret for `nuget.jamesconsulting.biz`, remove obsolete BaGetter/LAN assumptions from setup scripts, and verify with a fresh session restore.
 - [ ] **O13 — Retire BaGetter after rollback.** After 14 days without BaGetter reads, merge its removal, delete `BAGETTER_API_KEY`, shut BaGetter down, and retain the export archive.
 - [ ] **O14 — Set operational reminders/schedule.** Add the R2 token expiry to `RUNBOOK.md` with a reminder 30 days beforehand, and schedule a daily restore probe in an appropriate private repository. This public repository must not use self-hosted runners.

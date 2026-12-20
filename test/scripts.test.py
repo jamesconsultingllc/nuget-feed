@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def load_module(name, filename):
@@ -30,6 +31,52 @@ def load_module(name, filename):
 
 prune = load_module("prune_package_versions", "prune-package-versions.py")
 migrate = load_module("migrate_feed", "migrate-feed.py")
+from nuget_version import parse_version
+
+
+class NuGetVersionTests(unittest.TestCase):
+    def test_shared_version_table_for_prune_and_migration(self):
+        cases = [
+            ("1", "1.0.0"),
+            ("1.2", "1.2.0"),
+            ("01.002.003.000", "1.2.3"),
+            (" 01 . 002 . 003. 004 -ALPHA.1+Build.00 ", "1.2.3.4-alpha.1"),
+            ("2147483647.0.0", "2147483647.0.0"),
+            ("1.2.3-9999999999", "1.2.3-9999999999"),
+            ("1.2.3-0A", "1.2.3-0a"),
+            ("1.2.3-01", None),
+            ("1.2.3-alpha.01", None),
+            ("2147483648.0.0", None),
+            ("1.2147483648", None),
+            ("1.2.3.2147483648", None),
+            ("1.2.3.4.5", None),
+            ("1.2+", None),
+            ("1..2", None),
+        ]
+        for value, normalized in cases:
+            with self.subTest(value=value):
+                if normalized is None:
+                    with self.assertRaises(ValueError):
+                        parse_version(value)
+                    with self.assertRaises(prune.PlanError):
+                        prune.version_key(value)
+                    with self.assertRaises(ValueError):
+                        migrate.version_identity(value)
+                else:
+                    parsed = parse_version(value)
+                    self.assertEqual(parsed.normalized, normalized)
+                    self.assertEqual(prune.version_key(value), parsed.key)
+                    self.assertEqual(migrate.version_identity(value), normalized)
+                    self.assertEqual(parsed.key, parse_version(normalized).key)
+
+    def test_nuget_prerelease_comparison_and_ambiguous_labels(self):
+        ordered = ["1.0--1", "1.0-2", "1.0-2147483647", "1.0-10000000000",
+                   "1.0-9999999999", "1.0-alpha", "1.0"]
+        self.assertEqual(sorted(reversed(ordered), key=prune.version_key), ordered)
+        with self.assertRaisesRegex(prune.PlanError, "ambiguous NuGet version ordering"):
+            prune.plan_prune({"A": ["1.0--01", "1.0--1", "1.0"]}, ["A"], "1.0")
+        with self.assertRaisesRegex(prune.PlanError, "ambiguous NuGet version ordering for pin"):
+            prune.plan_prune({"A": ["1.0--01", "1.0"]}, ["A"], "1.0--1")
 
 
 class PruneTests(unittest.TestCase):
@@ -193,13 +240,40 @@ class PruneTests(unittest.TestCase):
         with self.assertRaisesRegex(prune.PlanError, "case-equivalent package IDs"):
             prune.plan_prune({"Engine": self.versions}, ["Engine", "engine"], "1.0.0")
 
-    def test_rejects_numeric_prerelease_labels_outside_nuget_integer_range(self):
-        with self.assertRaisesRegex(prune.PlanError, "32-bit limit"):
-            prune.plan_prune(
-                {"A": ["1.0.0", "2.0.0-9999999999", "2.0.0-10000000000"]},
-                ["A"],
-                "1.0.0",
-            )
+    def test_rejects_out_of_range_release_before_apply(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "inventory.json"
+            path.write_text(json.dumps({"packages": {
+                "A": [*self.versions, "2147483648.0.0"]
+            }}), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["prune", "--inventory", str(path),
+                                           "--pin", "1.0.0", "--apply"]), \
+                    patch.object(prune.subprocess, "run") as run, redirect_stderr(stderr):
+                self.assertEqual(prune.main(), 2)
+            self.assertIn("32-bit limit", stderr.getvalue())
+            run.assert_not_called()
+
+    def test_apply_passes_optional_sleet_source_to_every_delete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "inventory.json"
+            path.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            for source in (None, "production"):
+                argv = ["prune", "--inventory", str(path), "--pin", "1.0.0", "--apply"]
+                if source is not None:
+                    argv += ["--source", source]
+                with patch.object(sys, "argv", argv), \
+                        patch.object(prune.subprocess, "run",
+                                     return_value=subprocess.CompletedProcess([], 0)) as run, \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(prune.main(), 0)
+                self.assertGreater(run.call_count, 0)
+                for call in run.call_args_list:
+                    command = call.args[0]
+                    if source is None:
+                        self.assertNotIn("--source", command)
+                    else:
+                        self.assertEqual(command[command.index("--source") + 1], source)
 
     def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
         versions = ["1.0.0+build", "1.0.0.0", "1.1.0+build", "1.1.0.0"] + [
@@ -286,7 +360,7 @@ class PruneTests(unittest.TestCase):
         with self.assertRaisesRegex(prune.PlanError, "missing an expected"):
             prune.plan_prune({}, self.ids, "1.0.0")
         self.inventory[self.ids[0]][0] = "not-a-version"
-        with self.assertRaisesRegex(prune.PlanError, "invalid SemVer"):
+        with self.assertRaisesRegex(prune.PlanError, "invalid NuGet version"):
             prune.plan_prune(self.inventory, self.ids, "1.0.0")
 
     def test_inventory_reader_requires_expected_mapping(self):
@@ -475,6 +549,15 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("without `--skip-existing`", line)
         self.assertNotIn("sleet push", line)
 
+    def test_owner_credential_check_uses_fresh_packages_and_no_fallback(self):
+        setup = (ROOT / "docs" / "setup.md").read_text(encoding="utf-8")
+        self.assertIn('packages="$(mktemp -d)"', setup)
+        self.assertIn('--packages "$packages" --no-http-cache --force', setup)
+        self.assertIn("-p:RestoreFallbackFolders=", setup)
+        self.assertIn("only** from `jcfeed`", setup)
+        step = next(line for line in setup.splitlines() if "**O11 " in line)
+        self.assertIn("fresh-packages-directory credential check", step)
+
     def test_package_fixture_contains_icon_and_readme(self):
         fixture = ROOT / "test" / "fixtures" / "assets-package"
         assets = json.loads((fixture / "assets.json").read_text(encoding="utf-8"))
@@ -543,6 +626,11 @@ class MigrationTests(unittest.TestCase):
     def test_resume_all_existing_packages_runs_only_validation(self):
         self.check_resume(existing_differs=False, all_existing=True)
 
+    def test_resume_matches_noncanonical_nuspec_versions_to_destination(self):
+        for version in ("1.2", "01.2.3"):
+            with self.subTest(version=version):
+                self.check_resume(existing_differs=False, existing_version=version)
+
     def test_post_push_comparison_refuses_changed_destination(self):
         self.check_resume(existing_differs=False, corrupt_after_push=True)
 
@@ -575,7 +663,8 @@ class MigrationTests(unittest.TestCase):
             self.assertNotIn("pass", stderr.getvalue())
             run.assert_not_called()
 
-    def check_resume(self, existing_differs, push_fails=False, all_existing=False, corrupt_after_push=False):
+    def check_resume(self, existing_differs, push_fails=False, all_existing=False,
+                     corrupt_after_push=False, existing_version="1.0.0+build"):
         class Response(io.BytesIO):
             status = 200
 
@@ -587,9 +676,10 @@ class MigrationTests(unittest.TestCase):
             for package_id in ("existing", "missing"):
                 path = export / f"{package_id}.nupkg"
                 with zipfile.ZipFile(path, "w") as archive:
+                    version = existing_version if package_id == "existing" else "1.0.0+build"
                     archive.writestr(f"{package_id}.nuspec",
                                      f"<package><metadata><id>{package_id}</id>"
-                                     "<version>1.0.0+build</version></metadata></package>")
+                                     f"<version>{version}</version></metadata></package>")
                 packages.append(path)
             (export / "manifest.json").write_text(json.dumps({"packages": [
                 {"path": path.name, "sha512": hashlib.sha512(path.read_bytes()).hexdigest()}
@@ -600,10 +690,11 @@ class MigrationTests(unittest.TestCase):
                 {"name": "feed", "baseURI": "https://feed.example/"}
             ]}), encoding="utf-8")
             original = packages[0].read_bytes()
+            stored = migrate.version_identity(existing_version) + ".0"
             responses = {
                 "/index.json": b"{}",
-                "/flatcontainer/existing/index.json": b'{"versions":["1.0.0.0"]}',
-                "/flatcontainer/existing/1.0.0.0/existing.1.0.0.0.nupkg":
+                "/flatcontainer/existing/index.json": json.dumps({"versions": [stored]}).encode(),
+                f"/flatcontainer/existing/{stored}/existing.{stored}.nupkg":
                     b"different" if existing_differs else original,
             }
             if all_existing:

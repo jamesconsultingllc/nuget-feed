@@ -22,30 +22,11 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-
-VERSION_RE = re.compile(
-    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:\.(0|[1-9][0-9]*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
-    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
-)
+from nuget_version import parse_version
 
 
 def version_identity(version: str) -> str:
-    match = VERSION_RE.fullmatch(version)
-    if match is None:
-        raise ValueError(f"unsupported package version: {version}")
-    major, minor, patch, revision, prerelease = match.groups()
-    if any(int(part) > 2**31 - 1 for part in (major, minor, patch, revision or "0")):
-        raise ValueError(f"unsupported package version: {version}")
-    if prerelease and any(part.isdigit() and (len(part) > 1 and part[0] == "0")
-                          for part in prerelease.split(".")):
-        raise ValueError(f"unsupported package version: {version}")
-    result = f"{major}.{minor}.{patch}"
-    if revision and revision != "0":
-        result += f".{revision}"
-    if prerelease:
-        result += f"-{prerelease.lower()}"
-    return result
+    return parse_version(version).normalized
 
 
 def package_identity(path: Path) -> tuple[str, str]:

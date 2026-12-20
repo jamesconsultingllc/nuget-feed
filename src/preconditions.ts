@@ -17,6 +17,17 @@ function dateMatches(header: string, uploaded: Date, before: boolean): boolean {
   if (!imfFixdate.test(header) && !rfc850.test(header) && !asctime.test(header)) return false;
   const timestamp = Date.parse(header);
   if (Number.isNaN(timestamp)) return false;
+  const date = new Date(timestamp);
+  const parts = header.match(
+    /(?:,\s(\d{2})[ -](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([ \d]\d))/
+  );
+  if (parts === null) return false;
+  const month = parts[2] ?? parts[3];
+  const day = Number(parts[1] ?? parts[4]);
+  if (date.getUTCDate() !== day || date.getUTCMonth() !==
+      ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].indexOf(month)) {
+    return false;
+  }
   const modified = Math.floor(uploaded.getTime() / 1000) * 1000;
   return before ? modified <= timestamp : modified > timestamp;
 }

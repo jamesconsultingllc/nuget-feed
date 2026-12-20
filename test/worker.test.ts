@@ -268,6 +268,10 @@ describe("private feed Worker", () => {
       [{ "If-None-Match": '"stale"', "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 200],
       [{ "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 412],
       [{ "If-Unmodified-Since": "1970-01-01T00:00:00.000Z" }, 200],
+      [{ "If-Unmodified-Since": "Sat, 31 Feb 2024 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Saturday, 31-Feb-24 00:00:00 GMT" }, 200],
+      [{ "If-Unmodified-Since": "Sat Feb 31 00:00:00 2024" }, 200],
+      [{ "If-Unmodified-Since": "Thu, 29 Feb 2024 00:00:00 GMT" }, 412],
       [{ "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 304],
       [{ "If-Modified-Since": "invalid" }, 200]
     ];
