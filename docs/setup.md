@@ -24,7 +24,7 @@ Bucket provisioning and the remaining owner-only actions still require approval.
 
 ## Plan assessment
 
-The Worker uses streaming R2 reads, no KV, and is configured for the Free Workers 10 ms CPU limit; Free allows 100,000 Worker requests per day. This design does not require **Workers Paid**, provided measured traffic and CPU remain within those limits. The R2 Standard free tier includes 10 GB-month, 1 million Class A and 10 million Class B operations per month; the design estimates roughly 3–3.6 GB-month. R2 requires activation with a payment method and can incur charges above its free allowance. Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+The Worker uses streaming R2 reads, no KV, and relies on the Free Workers default 10 ms CPU limit without configuring an explicit limit; Free allows 100,000 Worker requests per day. This design does not require **Workers Paid**, provided measured traffic and CPU remain within those limits. The R2 Standard free tier includes 10 GB-month, 1 million Class A and 10 million Class B operations per month; the design estimates roughly 3–3.6 GB-month. R2 requires activation with a payment method and can incur charges above its free allowance. Sources: [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
 **Free-plan rate-limit fallback:**
 

@@ -6,6 +6,7 @@ import worker from "../src/index";
 import { normalizeRoute } from "../src/routes";
 import feedIndex from "./fixtures/feed/index.json";
 import packageAssets from "./fixtures/assets-package/assets.json";
+import cloudflareConfig from "../cloudflare.config";
 
 const credentials = {
   ci: "test-password",
@@ -52,6 +53,10 @@ describe("private feed Worker", () => {
     vi.restoreAllMocks();
     resetVerifierCacheForTests();
     vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  it("uses the Free plan default CPU limit without an explicit limit", () => {
+    expect(cloudflareConfig.worker).not.toHaveProperty("limits");
   });
 
   it("challenges unauthenticated requests with a non-cacheable response", async () => {

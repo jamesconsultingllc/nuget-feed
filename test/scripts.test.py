@@ -237,6 +237,47 @@ class MigrationTests(unittest.TestCase):
             )
             self.assertEqual(migrate.validate_export(root), [package.resolve()])
 
+    def test_hashes_packages_incrementally_in_both_validation_passes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            content = b"fixture package" * 100000
+            package = root / "listed.nupkg"
+            package.write_bytes(content)
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": package.name, "sha512": hashlib.sha512(content).hexdigest()
+            }]}), encoding="utf-8")
+            original_read_bytes = Path.read_bytes
+
+            def read_manifest_only(path):
+                if path.suffix == ".nupkg":
+                    self.fail("package must not be read into memory")
+                return original_read_bytes(path)
+
+            with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(Path, "read_bytes", read_manifest_only), \
+                    patch.object(migrate.hashlib, "file_digest", wraps=hashlib.file_digest) as digest, \
+                    patch.object(migrate.subprocess, "run",
+                                 return_value=subprocess.CompletedProcess([], 0)) as run, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.main(), 0)
+            self.assertEqual(digest.call_count, 2)
+            self.assertEqual(run.call_count, 2)
+
+    def test_hash_read_failure_refuses_migration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "listed.nupkg").write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(migrate.hashlib, "file_digest", side_effect=OSError("read failed")), \
+                    patch.object(migrate.subprocess, "run") as run, redirect_stderr(stderr):
+                self.assertEqual(migrate.main(), 2)
+            self.assertIn("cannot hash package listed.nupkg", stderr.getvalue())
+            run.assert_not_called()
+
     def test_rejects_hash_mismatch_and_path_traversal(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

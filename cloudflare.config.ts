@@ -12,7 +12,6 @@ export default defineConfig({
     workersDev: false,
     previewUrls: false,
     observability: { enabled: true, logs: { enabled: true, invocationLogs: false } },
-    limits: { cpuMs: 10 },
     env: {
       FEED: bindings.r2({ name: bucketName }),
       READ_VERIFIERS: bindings.secret()

@@ -68,7 +68,11 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
             resolved_source.relative_to(export_root)
         except (OSError, ValueError) as error:
             raise ValueError(f"package path escapes export directory: {normalized}") from error
-        digest = hashlib.sha512(resolved_source.read_bytes()).hexdigest().upper()
+        try:
+            with resolved_source.open("rb") as package_file:
+                digest = hashlib.file_digest(package_file, "sha512").hexdigest().upper()
+        except OSError as error:
+            raise ValueError(f"cannot hash package {normalized}: {error}") from error
         if digest != expected.upper():
             raise ValueError(f"SHA-512 mismatch for {normalized}")
         files.append(resolved_source)
