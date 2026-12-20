@@ -28,7 +28,7 @@ export function objectResponse(
   const headers = new Headers({
     ...baseHeaders,
     "Content-Type": contentTypeFor(key, object.httpMetadata?.contentType),
-    "Cache-Control": cacheControlFor(key),
+    "Cache-Control": cacheControlFor(),
     "Content-Length": String(object.size)
   });
   if (object.httpEtag) headers.set("ETag", object.httpEtag);
@@ -44,13 +44,13 @@ export function objectResponse(
   });
 }
 
-export function notModifiedResponse(key: string, etag: string): Response {
+export function notModifiedResponse(etag: string): Response {
   return new Response(null, {
     status: 304,
     headers: {
       ...baseHeaders,
       ETag: etag,
-      "Cache-Control": cacheControlFor(key)
+      "Cache-Control": cacheControlFor()
     }
   });
 }

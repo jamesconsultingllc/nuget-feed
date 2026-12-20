@@ -147,7 +147,7 @@ def main() -> int:
             print(f"migration refused: staged export validation failed: {error}", file=sys.stderr)
             return 2
         commands = [
-            ["dotnet", "sleet", "push", str(staged), "--config", str(args.config), "--source", args.source, "--skip-existing"],
+            ["dotnet", "sleet", "push", str(staged), "--config", str(args.config), "--source", args.source],
             ["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source],
         ]
         for command in commands:

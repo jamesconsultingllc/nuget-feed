@@ -129,6 +129,37 @@ class PruneTests(unittest.TestCase):
                             for item in plan["deletes"]))
         self.assertTrue(all(prune.version_key(item["version"]) != prune.version_key("1.1.0")
                             for item in plan["deletes"]))
+        self.assertFalse(any(prune.version_key(item["version"]) == prune.version_key("1.0.0")
+                             for item in plan["deletes"]))
+
+    def test_refuses_incomplete_coordinated_inventory_even_for_non_newest_versions(self):
+        incomplete = {
+            "A": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"],
+            "B": ["1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"],
+        }
+        with self.assertRaisesRegex(prune.PlanError, "incomplete coordinated inventory"):
+            prune.plan_prune(incomplete, ["A", "B"], "1.1.0")
+
+    def test_matches_package_ids_case_insensitively_and_rejects_case_aliases(self):
+        plan = prune.plan_prune(
+            {"Engine": self.versions},
+            ["engine"],
+            "1.0.0",
+        )
+        self.assertEqual({item["id"] for item in plan["deletes"]}, {"Engine"})
+        with self.assertRaisesRegex(prune.PlanError, "case-equivalent package IDs"):
+            prune.plan_prune({"Engine": self.versions, "engine": self.versions},
+                             ["Engine", "engine"], "1.0.0")
+        with self.assertRaisesRegex(prune.PlanError, "case-equivalent package IDs"):
+            prune.plan_prune({"Engine": self.versions}, ["Engine", "engine"], "1.0.0")
+
+    def test_rejects_numeric_prerelease_labels_outside_nuget_integer_range(self):
+        with self.assertRaisesRegex(prune.PlanError, "32-bit limit"):
+            prune.plan_prune(
+                {"A": ["1.0.0", "2.0.0-9999999999", "2.0.0-10000000000"]},
+                ["A"],
+                "1.0.0",
+            )
 
     def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
         versions = ["1.0.0+build", "1.0.0.0", "1.1.0+build", "1.1.0.0"] + [
@@ -141,7 +172,7 @@ class PruneTests(unittest.TestCase):
 
     def test_fails_closed_when_newest_is_missing_from_any_package(self):
         self.inventory[self.ids[1]].remove("1.5.0")
-        with self.assertRaisesRegex(prune.PlanError, "newest version is missing"):
+        with self.assertRaisesRegex(prune.PlanError, "incomplete coordinated inventory"):
             prune.plan_prune(self.inventory, self.ids, "1.0.0")
 
     def test_allows_one_deleted_version_across_eleven_packages(self):
@@ -378,6 +409,7 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("sleet init --config eng/sleet.json --source feed --set galleryenabled:false", line)
         self.assertIn("scripts/migrate-feed.py --export-dir <export-dir>", line)
         self.assertIn("--apply", line)
+        self.assertIn("without `--skip-existing`", line)
         self.assertNotIn("sleet push", line)
 
     def test_package_fixture_contains_icon_and_readme(self):
@@ -425,6 +457,7 @@ class MigrationTests(unittest.TestCase):
                 if command[2] == "push":
                     self.assertNotEqual(Path(command[3]), root)
                     self.assertEqual(len(migrate.validate_export(Path(command[3]))), 1)
+                    self.assertNotIn("--skip-existing", command)
                 return subprocess.CompletedProcess(command, 0)
 
             with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \

@@ -8,6 +8,13 @@ function etagMatches(header: string, etag: string, weak: boolean): boolean {
 }
 
 function dateMatches(header: string, uploaded: Date, before: boolean): boolean {
+  const imfFixdate =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+  const rfc850 =
+    /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/;
+  const asctime =
+    /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+  if (!imfFixdate.test(header) && !rfc850.test(header) && !asctime.test(header)) return false;
   const timestamp = Date.parse(header);
   if (Number.isNaN(timestamp)) return false;
   const modified = Math.floor(uploaded.getTime() / 1000) * 1000;

@@ -1,7 +1,7 @@
 import type { RequestClass, RouteResult } from "./types";
 
 const resourcePath = new RegExp(
-  "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9][a-z0-9._-]*/index\\.json|registration/[a-z0-9][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9][a-z0-9._-]*/index\\.json|flatcontainer/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9.-]*/(?:[a-z0-9][a-z0-9._-]*\\.(?:nupkg|nuspec)|icon|readme))$"
+  "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9][a-z0-9._-]*/index\\.json|registration/[a-z0-9][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/index\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/[a-z0-9][a-z0-9.-]*/(?:[a-z0-9_][a-z0-9._-]*\\.(?:nupkg|nuspec)|icon|readme))$"
 );
 
 function classify(key: string): RequestClass {
@@ -40,8 +40,6 @@ export function contentTypeFor(key: string, r2ContentType: string | undefined): 
   return r2ContentType ?? "application/octet-stream";
 }
 
-export function cacheControlFor(key: string): string {
-  return key.endsWith(".nupkg")
-    ? "private, max-age=31536000, immutable"
-    : "private, no-store";
+export function cacheControlFor(): string {
+  return "private, no-store";
 }

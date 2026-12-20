@@ -33,6 +33,9 @@ const fixtureObjects: Record<string, string | Uint8Array> = {
   "flatcontainer/anonymize.engine/index.json": '{"versions":["1.0.0","1.1.0"]}',
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg": "fixture package",
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.nuspec": "<package />",
+  "flatcontainer/_example/index.json": '{"versions":["1.0.0"]}',
+  "flatcontainer/_example/1.0.0/_example.1.0.0.nupkg": "underscore fixture package",
+  "flatcontainer/_example/1.0.0/_example.nuspec": "<package />",
   "flatcontainer/example.assets/1.0.0/icon": iconBytes,
   "flatcontainer/example.assets/1.0.0/readme": packageAssets.readme,
   "search/query": '{"data":[]}',
@@ -168,9 +171,7 @@ describe("private feed Worker", () => {
     expect(response.headers.get("ETag")).toBeTruthy();
     expect(response.headers.get("Content-Length")).toBe(String(fixtureObjects[key].length));
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(response.headers.get("Cache-Control")).toBe(
-      key.endsWith(".nupkg") ? "private, max-age=31536000, immutable" : "private, no-store"
-    );
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     if (key.endsWith(".json") || key.endsWith(".nuspec") || key.startsWith("search/") || key.startsWith("autocomplete/")) {
       expect(response.headers.get("Content-Type")).toBe(
         key.endsWith(".nuspec") ? "application/octet-stream" : "application/json; charset=utf-8"
@@ -207,9 +208,31 @@ describe("private feed Worker", () => {
       headers: { ...headers, "If-None-Match": packageEtag! }
     }));
     expect(packageNotModified.status).toBe(304);
-    expect(packageNotModified.headers.get("Cache-Control")).toBe(
-      "private, max-age=31536000, immutable"
-    );
+    expect(packageNotModified.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("prevents cached package responses from surviving credential revocation", async () => {
+    const key = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const packageResponse = await SELF.fetch(request(key, { headers }));
+    expect(packageResponse.status).toBe(200);
+    expect(packageResponse.headers.get("Cache-Control")).toBe("private, no-store");
+    const etag = packageResponse.headers.get("ETag");
+    expect(etag).toBeTruthy();
+
+    const conditional = await SELF.fetch(request(key, {
+      headers: { ...headers, "If-None-Match": etag! }
+    }));
+    expect(conditional.status).toBe(304);
+    expect(conditional.headers.get("Cache-Control")).toBe("private, no-store");
+
+    resetVerifierCacheForTests();
+    const revoked = await worker.fetch(request(key, { headers }), {
+      ...env,
+      READ_VERIFIERS: JSON.stringify({ pc: verifierValues[1] })
+    } as FeedEnv);
+    expect(revoked.status).toBe(401);
+    expect(revoked.headers.get("Cache-Control")).toBe("private, no-store");
   });
 
   it("serves the package fixture's icon and readme but rejects neighboring paths", async () => {
@@ -242,6 +265,7 @@ describe("private feed Worker", () => {
       [{ "If-Match": etag, "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 200],
       [{ "If-None-Match": '"stale"', "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 200],
       [{ "If-Unmodified-Since": "Thu, 01 Jan 1970 00:00:00 GMT" }, 412],
+      [{ "If-Unmodified-Since": "1970-01-01T00:00:00.000Z" }, 200],
       [{ "If-Modified-Since": "Thu, 01 Jan 3000 00:00:00 GMT" }, 304],
       [{ "If-Modified-Since": "invalid" }, 200]
     ];
@@ -274,7 +298,7 @@ describe("private feed Worker", () => {
     expect(head).toHaveBeenCalledWith("index.json");
   });
 
-  it("uses immutable caching and manual encoding for encoded package objects", async () => {
+  it("uses no-store caching and manual encoding for encoded package objects", async () => {
     const key = "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg";
     await env.FEED.put(key, "encoded fixture", {
       httpMetadata: { contentType: "application/octet-stream", contentEncoding: "gzip" }
@@ -283,7 +307,7 @@ describe("private feed Worker", () => {
       headers: { Authorization: basic("ci", credentials.ci) }
     }));
     expect(response.headers.get("Content-Encoding")).toBe("gzip");
-    expect(response.headers.get("Cache-Control")).toBe("private, max-age=31536000, immutable");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     await env.FEED.put(key, fixtureObjects[key], {
       httpMetadata: { contentType: "application/octet-stream" }
     });
@@ -334,6 +358,23 @@ describe("private feed Worker", () => {
     expect(normalizeRoute("/flatcontainer/a_b/index.json")?.key).toBe("flatcontainer/a_b/index.json");
     expect(normalizeRoute("/flatcontainer/a_b/1.0.0/a_b.1.0.0.nupkg")?.requestClass).toBe("nupkg");
     expect(normalizeRoute("/flatcontainer/a_b/1.0.0+build/a_b.1.0.0+build.nupkg")).toBeNull();
+  });
+
+  it("serves flat-container resources for package IDs and files starting with underscores", async () => {
+    const paths = [
+      "flatcontainer/_example/index.json",
+      "flatcontainer/_example/1.0.0/_example.1.0.0.nupkg",
+      "flatcontainer/_example/1.0.0/_example.nuspec"
+    ];
+    for (const path of paths) {
+      expect(normalizeRoute(`/${path}`)?.key).toBe(path);
+    }
+    for (const path of paths) {
+      const response = await SELF.fetch(request(path, {
+        headers: { Authorization: basic("ci", credentials.ci) }
+      }));
+      expect(response.status, path).toBe(200);
+    }
   });
 
   it("allows all feed index resource URLs", async () => {

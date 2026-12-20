@@ -35,7 +35,12 @@ def version_key(version: str) -> tuple[Any, ...]:
     identifiers: list[tuple[int, int | str]] = []
     for identifier in prerelease.split("."):
         if identifier.isdigit():
-            identifiers.append((0, int(identifier)))
+            numeric = int(identifier)
+            if numeric > 2**31 - 1:
+                raise PlanError(
+                    f"numeric prerelease identifier exceeds NuGet's 32-bit limit: {identifier}"
+                )
+            identifiers.append((0, numeric))
         else:
             identifiers.append((1, identifier.casefold()))
     return release, 0, tuple(identifiers)
@@ -48,15 +53,27 @@ def plan_prune(
     max_versions: int = 5,
     max_deletes: int = 10,
 ) -> dict[str, Any]:
-    if not expected_ids or len(set(expected_ids)) != len(expected_ids):
-        raise PlanError("expected package IDs must be non-empty and unique")
-    if any(package_id not in inventory for package_id in expected_ids):
+    if not expected_ids or len({package_id.casefold() for package_id in expected_ids}) != len(expected_ids):
+        raise PlanError(
+            "expected package IDs must be non-empty and unique; reject case-equivalent package IDs"
+        )
+    inventory_ids: dict[str, str] = {}
+    for package_id in inventory:
+        identity = package_id.casefold()
+        if identity in inventory_ids:
+            raise PlanError("inventory contains case-equivalent package IDs")
+        inventory_ids[identity] = package_id
+    expected_keys = [package_id.casefold() for package_id in expected_ids]
+    if any(package_id not in inventory_ids for package_id in expected_keys):
         raise PlanError("inventory is missing an expected package ID")
 
     versions_by_id: dict[str, dict[tuple[Any, ...], str]] = {}
     union: dict[tuple[Any, ...], str] = {}
-    for package_id in expected_ids:
-        versions = inventory[package_id]
+    package_names: dict[str, str] = {}
+    for package_id, package_key in zip(expected_ids, expected_keys):
+        inventory_name = inventory_ids[package_key]
+        package_names[package_id] = inventory_name
+        versions = inventory[inventory_name]
         if not isinstance(versions, list) or not versions:
             raise PlanError(f"inventory has no versions for {package_id}")
         if any(not isinstance(version, str) for version in versions):
@@ -73,6 +90,12 @@ def plan_prune(
         raise PlanError("pinned version is not present on the feed")
     if any(pin_key not in versions_by_id[package_id] for package_id in expected_ids):
         raise PlanError("pinned version is missing from one or more package IDs")
+
+    for identity, version in union.items():
+        if any(identity not in versions_by_id[package_id] for package_id in expected_ids):
+            raise PlanError(
+                f"incomplete coordinated inventory: version {version} is missing from one or more package IDs"
+            )
 
     ordered = sorted(union.values(), key=version_key, reverse=True)
     newest = ordered[0]
@@ -96,7 +119,7 @@ def plan_prune(
         raise PlanError("protected versions exceed the configured retention limit")
 
     deletes = [
-        {"id": package_id, "version": version}
+        {"id": package_names[package_id], "version": version}
         for package_id in expected_ids
         for version in sorted(
             (version for identity, version in versions_by_id[package_id].items() if identity not in keep),

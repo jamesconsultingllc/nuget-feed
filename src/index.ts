@@ -63,7 +63,7 @@ export default {
                 response = errorResponse(412, "precondition failed");
               } else if (condition === 304 && result !== null) {
                 if ("body" in result) await result.body.cancel();
-                response = notModifiedResponse(route.key, result.httpEtag);
+                response = notModifiedResponse(result.httpEtag);
               } else if (result === null) {
                 response = errorResponse(404, "not found");
               } else {
