@@ -1,0 +1,42 @@
+export interface FeedEnv {
+  FEED: R2Bucket;
+  READ_VERIFIERS: string;
+}
+
+declare global {
+  namespace Cloudflare {
+    interface Env {
+      FEED: R2Bucket;
+      READ_VERIFIERS: string;
+    }
+  }
+}
+
+export type RequestClass =
+  | "index"
+  | "registration"
+  | "flat"
+  | "nupkg"
+  | "search"
+  | "denied"
+  | "other";
+
+export interface RequestLog {
+  ray: string;
+  reader: string;
+  method: string;
+  class: RequestClass;
+  status: number;
+  ms: number;
+  err: string;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  reader: string;
+}
+
+export interface RouteResult {
+  key: string;
+  requestClass: RequestClass;
+}

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "sleet": {
+      "version": "8.1.0",
+      "commands": ["sleet"]
+    }
+  }
+}
