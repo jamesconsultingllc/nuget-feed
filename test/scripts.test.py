@@ -32,6 +32,21 @@ def load_module(name, filename):
 prune = load_module("prune_package_versions", "prune-package-versions.py")
 migrate = load_module("migrate_feed", "migrate-feed.py")
 from nuget_version import parse_version
+from json_input import DuplicateJsonKeyError, loads as strict_json_loads
+
+
+class StrictJsonTests(unittest.TestCase):
+    def test_rejects_exact_case_variant_and_nested_duplicate_keys(self):
+        samples = [
+            '{"packages":{"A":["1.0.0"],"A":["2.0.0"]}}',
+            '{"packages":{"Engine":["1.0.0"],"engine":["2.0.0"]}}',
+            '{"packages":{"A":["1.0.0"]},"metadata":{"version":1,"version":2}}',
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample), self.assertRaisesRegex(
+                DuplicateJsonKeyError, "duplicate JSON object key"
+            ):
+                strict_json_loads(sample)
 
 
 class NuGetVersionTests(unittest.TestCase):
@@ -73,7 +88,7 @@ class NuGetVersionTests(unittest.TestCase):
         ordered = ["1.0--1", "1.0-2", "1.0-2147483647", "1.0-10000000000",
                    "1.0-9999999999", "1.0-alpha", "1.0"]
         self.assertEqual(sorted(reversed(ordered), key=prune.version_key), ordered)
-        with self.assertRaisesRegex(prune.PlanError, "ambiguous NuGet version ordering"):
+        with self.assertRaisesRegex(prune.PlanError, "duplicate NuGet version identity"):
             prune.plan_prune({"A": ["1.0--01", "1.0--1", "1.0"]}, ["A"], "1.0")
         with self.assertRaisesRegex(prune.PlanError, "ambiguous NuGet version ordering for pin"):
             prune.plan_prune({"A": ["1.0--01", "1.0"]}, ["A"], "1.0--1")
@@ -360,14 +375,56 @@ class PruneTests(unittest.TestCase):
                     self.assertIn("cannot read expected package IDs", stderr.getvalue())
                     run.assert_not_called()
 
-    def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
-        versions = ["1.0.0+build", "1.0.0.0", "1.1.0+build", "1.1.0.0"] + [
-            f"2.0.0-rc.{i}" for i in range(1, 6)
+    def test_duplicate_inventory_keys_refuse_before_planning(self):
+        samples = [
+            '{"packages":{"Engine":["1.0.0"],"Engine":["1.1.0"]}}',
+            '{"packages":{"Engine":["1.0.0"],"engine":["1.1.0"]}}',
+            '{"packages":{"Engine":["1.0.0"]},"metadata":{"x":1,"x":2}}',
         ]
-        plan = prune.plan_prune({"A": versions}, ["A"], "2.0.0-rc.5", max_deletes=2)
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    inventory.write_text(sample, encoding="utf-8")
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", ["prune", "--inventory", str(inventory),
+                                                   "--pin", "1.0.0"]), \
+                            patch.object(prune, "plan_prune") as planner, \
+                            redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                        self.assertEqual(prune.main(), 2)
+                    self.assertIn("duplicate JSON object key", stderr.getvalue())
+                    planner.assert_not_called()
+
+    def test_duplicate_expected_id_file_keys_refuse_before_planning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
+            inventory.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            expected.write_text('[{"id":"A","id":"B"}]', encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["prune", "--inventory", str(inventory), "--pin",
+                                           "1.0.0", "--expected-ids", str(expected)]), \
+                    patch.object(prune, "plan_prune") as planner, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                self.assertEqual(prune.main(), 2)
+            self.assertIn("duplicate JSON object key", stderr.getvalue())
+            planner.assert_not_called()
+
+    def test_duplicate_version_identities_are_not_silently_collapsed(self):
+        with self.assertRaisesRegex(prune.PlanError, "duplicate NuGet version identity"):
+            prune.plan_prune({"A": ["1.0.0", "1.0.0+build"]}, ["A"], "1.0.0")
+
+    def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
+        prereleases = [f"2.0.0-rc.{i}" for i in range(1, 6)]
+        inventory = {
+            "A": ["1.0.0+build", "1.1.0+build", *prereleases],
+            "B": ["1.0.0.0", "1.1.0.0", *prereleases],
+        }
+        plan = prune.plan_prune(inventory, ["A", "B"], "2.0.0-rc.5", max_deletes=2)
         self.assertEqual(plan["newest_stable"], "1.1.0+build")
-        self.assertEqual([item["version"] for item in plan["deletes"]],
-                         ["1.0.0+build", "2.0.0-rc.1"])
+        self.assertEqual([(item["id"], item["version"]) for item in plan["deletes"]],
+                         [("A", "1.0.0+build"), ("A", "2.0.0-rc.1"),
+                          ("B", "1.0.0.0"), ("B", "2.0.0-rc.1")])
 
     def test_reports_partial_newer_version_without_deleting_it(self):
         self.inventory[self.ids[1]].remove("1.5.0")
@@ -414,8 +471,9 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(len(plan["keep"]), 2)
 
     def test_older_pin_case_variants_remain_protected(self):
-        versions = ["1.0.0-DEV", "1.0.0-dev"] + self.versions[1:]
-        plan = prune.plan_prune({"A": versions}, ["A"], "1.0.0-DeV")
+        versions = ["1.0.0-DEV"] + self.versions[1:]
+        second = ["1.0.0-dev"] + self.versions[1:]
+        plan = prune.plan_prune({"A": versions, "B": second}, ["A", "B"], "1.0.0-DeV")
         self.assertFalse(any(item["version"].casefold() == "1.0.0-dev" for item in plan["deletes"]))
         self.assertEqual(len(plan["keep"]), 5)
 
@@ -488,6 +546,84 @@ class MigrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(migrate.validate_export(root), [package.resolve()])
+
+    def test_duplicate_manifest_keys_refuse_before_staging_or_push(self):
+        samples = [
+            '{"packages":[],"packages":[]}',
+            '{"packages":[{"path":"one.nupkg","path":"two.nupkg","sha512":"00"}]}',
+            '{"packages":[],"metadata":{"x":1,"x":2}}',
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for sample in samples:
+                with self.subTest(sample=sample):
+                    (root / "manifest.json").write_text(sample, encoding="utf-8")
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", ["migrate", "--export-dir", str(root),
+                                                   "--apply"]), \
+                            patch.object(migrate.subprocess, "run") as run, \
+                            redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                        self.assertEqual(migrate.main(), 2)
+                    self.assertIn("duplicate JSON object key", stderr.getvalue())
+                    run.assert_not_called()
+
+    def test_manifest_rejects_case_equivalent_package_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "listed.nupkg"
+            package.write_bytes(b"fixture")
+            digest = hashlib.sha512(b"fixture").hexdigest()
+            (root / "manifest.json").write_text(json.dumps({"packages": [
+                {"path": "listed.nupkg", "sha512": digest},
+                {"path": "LISTED.nupkg", "sha512": digest},
+            ]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate package path"):
+                migrate.validate_export(root)
+
+    def test_duplicate_sleet_config_keys_refuse_before_network_access(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "sleet.json"
+            config.write_text(
+                '{"sources":[{"name":"feed","baseURI":"https://feed.example/",'
+                '"baseURI":"https://other.example/"}]}',
+                encoding="utf-8",
+            )
+            with patch.dict(migrate.os.environ, {
+                "NUGET_FEED_USERNAME": "test", "NUGET_FEED_PASSWORD": "fixture"
+            }), patch.object(migrate.urllib.request, "build_opener") as opener:
+                with self.assertRaisesRegex(ValueError, "duplicate key in Sleet config"):
+                    migrate.select_missing_packages([], config, "feed")
+            opener.assert_not_called()
+
+    def test_duplicate_destination_index_keys_refuse_before_push(self):
+        class Response(io.BytesIO):
+            status = 200
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / "example.nupkg"
+            with zipfile.ZipFile(package, "w") as archive:
+                archive.writestr(
+                    "example.nuspec",
+                    "<package><metadata><id>Example</id><version>1.0.0</version>"
+                    "</metadata></package>",
+                )
+            config = root / "sleet.json"
+            config.write_text(json.dumps({"sources": [
+                {"name": "feed", "baseURI": "https://feed.example/"}
+            ]}), encoding="utf-8")
+
+            def open_request(request, timeout):
+                if request.full_url.endswith("/index.json") and "/flatcontainer/" not in request.full_url:
+                    return Response(b"{}")
+                return Response(b'{"versions":["1.0.0"],"versions":["2.0.0"]}')
+
+            with patch.dict(migrate.os.environ, {
+                "NUGET_FEED_USERNAME": "test", "NUGET_FEED_PASSWORD": "fixture"
+            }), patch.object(migrate.urllib.request, "build_opener",
+                            return_value=SimpleNamespace(open=open_request)):
+                with self.assertRaisesRegex(ValueError, "duplicate key in destination package index"):
+                    migrate.select_missing_packages([package], config, "feed")
 
     def test_hashes_packages_incrementally_in_both_validation_passes(self):
         with tempfile.TemporaryDirectory() as temporary:

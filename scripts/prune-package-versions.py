@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from nuget_version import parse_version
+from json_input import DuplicateJsonKeyError, loads
 
 
 class PlanError(ValueError):
@@ -63,10 +64,12 @@ def plan_prune(
         identities: dict[tuple[Any, ...], str] = {}
         for version in versions:
             identity = version_key(version)
+            if identity in identities:
+                raise PlanError(f"duplicate NuGet version identity for {package_id}: {version}")
             if identity in union and parse_version(union[identity]).normalized != parse_version(version).normalized:
                 raise PlanError(f"ambiguous NuGet version ordering: {union[identity]} and {version}")
             union.setdefault(identity, version)
-            identities.setdefault(identity, version)
+            identities[identity] = version
         versions_by_id[package_id] = identities
 
     pin_key = version_key(pin)
@@ -142,8 +145,10 @@ def plan_prune(
 
 def read_inventory(path: Path) -> tuple[dict[str, list[str]], list[str]]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+        data = loads(path.read_text(encoding="utf-8"))
+    except DuplicateJsonKeyError as error:
+        raise PlanError(f"cannot read inventory JSON: {error}") from error
+    except (OSError, UnicodeDecodeError, ValueError) as error:
         raise PlanError(f"cannot read inventory JSON: {error}") from error
     if not isinstance(data, dict) or not isinstance(data.get("packages"), dict):
         raise PlanError("inventory must contain a packages object")
@@ -160,8 +165,12 @@ def read_expected_ids(path: Path, inventory_path: Path) -> list[str]:
     try:
         if path.samefile(inventory_path):
             raise PlanError("expected IDs must come from a file independent of the inventory")
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        data = loads(path.read_text(encoding="utf-8"))
+    except PlanError:
+        raise
+    except DuplicateJsonKeyError as error:
+        raise PlanError(f"cannot read expected package IDs: {error}") from error
+    except (OSError, UnicodeDecodeError, ValueError) as error:
         raise PlanError(f"cannot read expected package IDs: {error}") from error
     if not isinstance(data, list) or not data or any(
         not isinstance(item, str) or not item.strip() for item in data

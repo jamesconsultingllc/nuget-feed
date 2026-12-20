@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from nuget_version import parse_version
+from json_input import DuplicateJsonKeyError, load, loads
 
 
 def version_identity(version: str) -> str:
@@ -56,7 +57,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def select_missing_packages(files: list[Path], config: Path, source: str) -> list[Path]:
     try:
-        settings = json.loads(config.read_text(encoding="utf-8"))
+        settings = loads(config.read_text(encoding="utf-8"))
         matches = [item for item in settings["sources"] if item.get("name") == source]
         base = matches[0]["baseURI"] if len(matches) == 1 else None
         url = urllib.parse.urlsplit(base)
@@ -67,7 +68,9 @@ def select_missing_packages(files: list[Path], config: Path, source: str) -> lis
         password = os.environ.get("NUGET_FEED_PASSWORD", "")
         if not username or not password or ":" in username:
             raise ValueError("NUGET_FEED_USERNAME and NUGET_FEED_PASSWORD are required")
-    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+    except DuplicateJsonKeyError as error:
+        raise ValueError(f"duplicate key in Sleet config: {error}") from error
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
         raise ValueError("cannot read the selected Sleet source baseURI") from error
 
     authorization = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
@@ -106,7 +109,7 @@ def select_missing_packages(files: list[Path], config: Path, source: str) -> lis
             if response is not None:
                 try:
                     with response:
-                        data = json.load(response)
+                        data = load(response)
                     if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
                         raise ValueError("invalid destination package index")
                     for entry in data["versions"]:
@@ -116,7 +119,10 @@ def select_missing_packages(files: list[Path], config: Path, source: str) -> lis
                         if key in versions:
                             raise ValueError("duplicate destination package identity")
                         versions[key] = entry.lower()
-                except (json.JSONDecodeError, UnicodeDecodeError, OSError, http.client.HTTPException) as error:
+                except DuplicateJsonKeyError as error:
+                    raise ValueError(f"duplicate key in destination package index: {error}") from error
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError,
+                        http.client.HTTPException) as error:
                     raise ValueError("cannot read destination package index") from error
             indexes[package_id] = versions
         stored = indexes[package_id].get(version)
@@ -154,7 +160,9 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
     if manifest_bytes is None:
         manifest_bytes = read_manifest(root)
     try:
-        manifest: Any = json.loads(manifest_bytes)
+        manifest: Any = loads(manifest_bytes)
+    except DuplicateJsonKeyError as error:
+        raise ValueError(f"duplicate key in export manifest: {error}") from error
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"cannot read export manifest: {error}") from error
 
@@ -177,9 +185,10 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
         if package.is_absolute() or ".." in package.parts or package.suffix != ".nupkg":
             raise ValueError(f"unsafe package path in manifest: {relative}")
         normalized = package.as_posix()
-        if normalized in seen:
+        normalized_key = normalized.casefold()
+        if normalized_key in seen:
             raise ValueError(f"duplicate package path in manifest: {normalized}")
-        seen.add(normalized)
+        seen.add(normalized_key)
         source = root / package
         if source.is_symlink() or not source.is_file():
             raise ValueError(f"package is missing or not a regular file: {normalized}")
@@ -206,7 +215,8 @@ def validate_export(root: Path, manifest_bytes: bytes | None = None) -> list[Pat
                 raise ValueError("export contains a symlinked directory")
         for name in filenames:
             path = Path(directory) / name
-            if path.suffix.casefold() == ".nupkg" and path.relative_to(root).as_posix() not in seen:
+            if (path.suffix.casefold() == ".nupkg"
+                    and path.relative_to(root).as_posix().casefold() not in seen):
                 raise ValueError(f"unlisted package in export: {path.relative_to(root)}")
     return files
 
