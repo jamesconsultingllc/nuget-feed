@@ -91,6 +91,8 @@ For Sleet, set `CLOUDFLARE_ACCOUNT_ID` in the environment to the James Consultin
 
 Before any destructive prune, the coordinator must integrate this repository's planner into the `anonymize` publish/prune workflow so both writers share `nuget-feed-write`. The warning that a pin is outside the newest four is informational: the pin and newest stable release (if present) remain protected and count toward the five-version limit. No standalone prune workflow is defined here because same-named GitHub concurrency groups in separate repositories do not serialize with each other.
 
+- [ ] Maintain a reviewed, version-controlled JSON array of the coordinated package IDs from the `anonymize` release/publish configuration, independently of feed inventory collection (for example `["Anonymize.Engine", "Anonymize.Engine.Client"]`; this is only an illustrative subset, **not** the production list). Confirm it includes every coordinated package before use, including packages with shorter histories. Update it in the same reviewed change whenever the release package set changes; do not generate it from the inventory being pruned. Pass its path as `--expected-ids <file>` for every `--apply`; missing or unexpected inventory IDs stop the prune. Keep the inventory fresh and supply the Desktop pin from the current engine mirror.
+
 - [ ] Integrate apply-mode pruning into `anonymize`'s serialized publish/prune workflow and confirm the inventory is fresh before every run.
 
 ## Owner or coordinator steps from the design

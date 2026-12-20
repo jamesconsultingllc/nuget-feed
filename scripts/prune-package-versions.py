@@ -31,7 +31,9 @@ def plan_prune(
     max_versions: int = 5,
     max_deletes: int = 10,
 ) -> dict[str, Any]:
-    if not expected_ids or len({package_id.casefold() for package_id in expected_ids}) != len(expected_ids):
+    if (not expected_ids or any(not isinstance(package_id, str) or not package_id.strip()
+                                for package_id in expected_ids)
+            or len({package_id.casefold() for package_id in expected_ids}) != len(expected_ids)):
         raise PlanError(
             "expected package IDs must be non-empty and unique; reject case-equivalent package IDs"
         )
@@ -44,6 +46,8 @@ def plan_prune(
     expected_keys = [package_id.casefold() for package_id in expected_ids]
     if any(package_id not in inventory_ids for package_id in expected_keys):
         raise PlanError("inventory is missing an expected package ID")
+    if set(inventory_ids) - set(expected_keys):
+        raise PlanError("inventory contains an unexpected package ID")
 
     versions_by_id: dict[str, dict[tuple[Any, ...], str]] = {}
     union: dict[tuple[Any, ...], str] = {}
@@ -152,17 +156,39 @@ def read_inventory(path: Path) -> tuple[dict[str, list[str]], list[str]]:
     return packages, expected_ids
 
 
+def read_expected_ids(path: Path, inventory_path: Path) -> list[str]:
+    try:
+        if path.samefile(inventory_path):
+            raise PlanError("expected IDs must come from a file independent of the inventory")
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise PlanError(f"cannot read expected package IDs: {error}") from error
+    if not isinstance(data, list) or not data or any(
+        not isinstance(item, str) or not item.strip() for item in data
+    ):
+        raise PlanError("expected package IDs must be a non-empty JSON array of non-empty strings")
+    return data
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True, type=Path)
     parser.add_argument("--pin", required=True, help="Desktop pin read from the current engine mirror")
     parser.add_argument("--config", type=Path, default=Path("eng/sleet.json"))
     parser.add_argument("--source", help="Sleet source name (required for multi-source configurations)")
+    parser.add_argument("--expected-ids", type=Path, help="independent JSON array of expected package IDs")
     parser.add_argument("--apply", action="store_true", help="delete planned versions; default is dry-run")
     args = parser.parse_args()
 
     try:
+        if args.apply and args.expected_ids is None:
+            raise PlanError("--apply requires an independent --expected-ids file")
         inventory, package_ids = read_inventory(args.inventory)
+        if args.expected_ids is not None:
+            package_ids = read_expected_ids(args.expected_ids, args.inventory)
+        else:
+            print("warning: dry run uses inventory-derived package IDs; "
+                  "supply an independent --expected-ids file before applying", file=sys.stderr)
         plan = plan_prune(inventory, package_ids, args.pin)
     except PlanError as error:
         print(f"prune refused: {error}", file=sys.stderr)

@@ -155,10 +155,12 @@ class PruneTests(unittest.TestCase):
         self.inventory[self.ids[1]].remove("1.0.0")
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
             path.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            expected.write_text(json.dumps(self.ids), encoding="utf-8")
             stderr = io.StringIO()
             with patch.object(sys, "argv", ["prune", "--inventory", str(path),
-                                           "--pin", "1.0.0", "--apply"]), \
+                                           "--pin", "1.0.0", "--expected-ids", str(expected), "--apply"]), \
                     patch.object(prune.subprocess, "run") as run, redirect_stderr(stderr):
                 self.assertEqual(prune.main(), 2)
             self.assertIn("pinned version is missing", stderr.getvalue())
@@ -243,12 +245,14 @@ class PruneTests(unittest.TestCase):
     def test_rejects_out_of_range_release_before_apply(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
             path.write_text(json.dumps({"packages": {
                 "A": [*self.versions, "2147483648.0.0"]
             }}), encoding="utf-8")
+            expected.write_text('["A"]', encoding="utf-8")
             stderr = io.StringIO()
             with patch.object(sys, "argv", ["prune", "--inventory", str(path),
-                                           "--pin", "1.0.0", "--apply"]), \
+                                           "--pin", "1.0.0", "--expected-ids", str(expected), "--apply"]), \
                     patch.object(prune.subprocess, "run") as run, redirect_stderr(stderr):
                 self.assertEqual(prune.main(), 2)
             self.assertIn("32-bit limit", stderr.getvalue())
@@ -257,9 +261,12 @@ class PruneTests(unittest.TestCase):
     def test_apply_passes_optional_sleet_source_to_every_delete(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
             path.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            expected.write_text(json.dumps(self.ids), encoding="utf-8")
             for source in (None, "production"):
-                argv = ["prune", "--inventory", str(path), "--pin", "1.0.0", "--apply"]
+                argv = ["prune", "--inventory", str(path), "--pin", "1.0.0",
+                        "--expected-ids", str(expected), "--apply"]
                 if source is not None:
                     argv += ["--source", source]
                 with patch.object(sys, "argv", argv), \
@@ -274,6 +281,84 @@ class PruneTests(unittest.TestCase):
                         self.assertNotIn("--source", command)
                     else:
                         self.assertEqual(command[command.index("--source") + 1], source)
+
+    def test_apply_requires_independent_expected_ids_even_if_inventory_declares_them(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            inventory.write_text(json.dumps({"packages": self.inventory, "package_ids": self.ids}),
+                                 encoding="utf-8")
+            for args in ([], ["--expected-ids", str(inventory)]):
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", ["prune", "--inventory", str(inventory),
+                                               "--pin", "1.0.0", "--apply", *args]), \
+                        patch.object(prune.subprocess, "run") as run, \
+                        redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                    self.assertEqual(prune.main(), 2)
+                self.assertIn("independent", stderr.getvalue())
+                run.assert_not_called()
+
+    def test_expected_ids_must_match_inventory_and_are_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
+            inventory.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            cases = [
+                (self.ids + ["Missing"], "missing an expected", False),
+                (self.ids[:1], "unexpected package ID", False),
+                ([self.ids[0], self.ids[0].lower()], "case-equivalent", False),
+                ([], "non-empty", False),
+                ([self.ids[0], ""], "non-empty", False),
+                ("not an array", "non-empty", False),
+                ([item.lower() for item in self.ids], "", True),
+            ]
+            for ids, message, succeeds in cases:
+                with self.subTest(ids=ids):
+                    expected.write_text(json.dumps(ids), encoding="utf-8")
+                    stderr, stdout = io.StringIO(), io.StringIO()
+                    with patch.object(sys, "argv", ["prune", "--inventory", str(inventory),
+                                                   "--pin", "1.0.0", "--apply",
+                                                   "--expected-ids", str(expected)]), \
+                            patch.object(prune.subprocess, "run",
+                                         return_value=subprocess.CompletedProcess([], 0)) as run, \
+                            redirect_stdout(stdout), redirect_stderr(stderr):
+                        self.assertEqual(prune.main(), 0 if succeeds else 2)
+                    if succeeds:
+                        self.assertGreater(run.call_count, 0)
+                        self.assertEqual({call.args[0][call.args[0].index("--id") + 1]
+                                          for call in run.call_args_list}, set(self.ids))
+                    else:
+                        self.assertIn(message, stderr.getvalue())
+                        run.assert_not_called()
+
+    def test_dry_run_warns_when_no_independent_list_is_supplied(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            inventory.write_text(json.dumps({"packages": self.inventory, "package_ids": self.ids}),
+                                 encoding="utf-8")
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", ["prune", "--inventory", str(inventory),
+                                           "--pin", "1.3.0"]), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                self.assertEqual(prune.main(), 0)
+            self.assertIn("inventory-derived", stderr.getvalue())
+
+    def test_apply_refuses_unreadable_or_malformed_expected_list(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            inventory = Path(temporary) / "inventory.json"
+            expected = Path(temporary) / "expected.json"
+            inventory.write_text(json.dumps({"packages": self.inventory}), encoding="utf-8")
+            for content in (None, "{"):
+                with self.subTest(content=content):
+                    if content is not None:
+                        expected.write_text(content, encoding="utf-8")
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", ["prune", "--inventory", str(inventory),
+                                                   "--pin", "1.0.0", "--apply",
+                                                   "--expected-ids", str(expected)]), \
+                            patch.object(prune.subprocess, "run") as run, redirect_stderr(stderr):
+                        self.assertEqual(prune.main(), 2)
+                    self.assertIn("cannot read expected package IDs", stderr.getvalue())
+                    run.assert_not_called()
 
     def test_equivalent_deletes_are_counted_once_and_keep_original_spelling(self):
         versions = ["1.0.0+build", "1.0.0.0", "1.1.0+build", "1.1.0.0"] + [
@@ -352,7 +437,7 @@ class PruneTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["prune", "--inventory", str(path), "--pin", pin]), \
                         redirect_stderr(stderr), redirect_stdout(stdout):
                     self.assertEqual(prune.main(), 0)
-                self.assertEqual("warning:" in stderr.getvalue(), warned)
+                self.assertEqual("Desktop pin is outside" in stderr.getvalue(), warned)
                 if warned:
                     self.assertIn("newest stable release", stderr.getvalue())
 
