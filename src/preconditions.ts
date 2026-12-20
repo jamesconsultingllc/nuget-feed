@@ -15,7 +15,30 @@ function dateMatches(header: string, uploaded: Date, before: boolean): boolean {
   const asctime =
     /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
   if (!imfFixdate.test(header) && !rfc850.test(header) && !asctime.test(header)) return false;
-  const timestamp = Date.parse(header);
+  let dateHeader = header;
+  if (rfc850.test(header)) {
+    const now = new Date(Date.now());
+    const nowYear = now.getUTCFullYear();
+    const limitYear = nowYear + 50;
+    // Clamp February 29 to February 28 when the target year is not a leap year.
+    const limitDay = now.getUTCMonth() === 1 && now.getUTCDate() === 29 &&
+      new Date(Date.UTC(limitYear, 1, 29)).getUTCMonth() !== 1 ? 28 : now.getUTCDate();
+    const limit = Date.UTC(limitYear, now.getUTCMonth(), limitDay, now.getUTCHours(),
+      now.getUTCMinutes(), now.getUTCSeconds(), now.getUTCMilliseconds());
+    dateHeader = header.replace(
+      /^([A-Za-z]{3})[a-z]+, (\d{2})-([A-Za-z]{3})-(\d{2}) (.*)$/,
+      (_match, weekday: string, day: string, month: string, year: string, time: string) => {
+        const century = Math.floor(nowYear / 100) * 100;
+        const candidates = [century + 100, century, century - 100];
+        for (const candidate of candidates) {
+          const value = `${weekday}, ${day} ${month} ${candidate + Number(year)} ${time}`;
+          if (Date.parse(value) <= limit) return value;
+        }
+        return "";
+      }
+    );
+  }
+  const timestamp = Date.parse(dateHeader);
   if (Number.isNaN(timestamp)) return false;
   const date = new Date(timestamp);
   const parts = header.match(
@@ -32,7 +55,10 @@ function dateMatches(header: string, uploaded: Date, before: boolean): boolean {
   return before ? modified <= timestamp : modified > timestamp;
 }
 
-export function evaluatePreconditions(request: Request, object: R2Object): 304 | 412 | null {
+export function evaluatePreconditions(
+  request: Request,
+  object: Pick<R2Object, "httpEtag" | "uploaded">
+): 304 | 412 | null {
   const ifMatch = request.headers.get("If-Match");
   if (ifMatch !== null) {
     if (!etagMatches(ifMatch, object.httpEtag, false)) return 412;
