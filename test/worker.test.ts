@@ -30,6 +30,8 @@ const fixtureObjects: Record<string, string | Uint8Array> = {
   "index.json": JSON.stringify(feedIndex),
   "registration/anonymize.engine/index.json": "{}",
   "registration/anonymize.engine/1.1.0.json": "{}",
+  "registration/_example/index.json": "{}",
+  "registration/_example/1.0.0.json": "{}",
   "flatcontainer/anonymize.engine/index.json": '{"versions":["1.0.0","1.1.0"]}',
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.1.1.0.nupkg": "fixture package",
   "flatcontainer/anonymize.engine/1.1.0/anonymize.engine.nuspec": "<package />",
@@ -362,6 +364,8 @@ describe("private feed Worker", () => {
 
   it("serves flat-container resources for package IDs and files starting with underscores", async () => {
     const paths = [
+      "registration/_example/index.json",
+      "registration/_example/1.0.0.json",
       "flatcontainer/_example/index.json",
       "flatcontainer/_example/1.0.0/_example.1.0.0.nupkg",
       "flatcontainer/_example/1.0.0/_example.nuspec"
@@ -369,6 +373,12 @@ describe("private feed Worker", () => {
     for (const path of paths) {
       expect(normalizeRoute(`/${path}`)?.key).toBe(path);
     }
+    for (const path of [
+      "/registration/_example/../index.json",
+      "/registration/_example/%2findex.json",
+      "/registration/_example/%2e%2e/index.json",
+      "/registration/_example/invalid%00.json"
+    ]) expect(normalizeRoute(path)).toBeNull();
     for (const path of paths) {
       const response = await SELF.fetch(request(path, {
         headers: { Authorization: basic("ci", credentials.ci) }

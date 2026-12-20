@@ -4,15 +4,154 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import http.client
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
+
+
+VERSION_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:\.(0|[1-9][0-9]*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
+
+
+def version_identity(version: str) -> str:
+    match = VERSION_RE.fullmatch(version)
+    if match is None:
+        raise ValueError(f"unsupported package version: {version}")
+    major, minor, patch, revision, prerelease = match.groups()
+    if any(int(part) > 2**31 - 1 for part in (major, minor, patch, revision or "0")):
+        raise ValueError(f"unsupported package version: {version}")
+    if prerelease and any(part.isdigit() and (len(part) > 1 and part[0] == "0")
+                          for part in prerelease.split(".")):
+        raise ValueError(f"unsupported package version: {version}")
+    result = f"{major}.{minor}.{patch}"
+    if revision and revision != "0":
+        result += f".{revision}"
+    if prerelease:
+        result += f"-{prerelease.lower()}"
+    return result
+
+
+def package_identity(path: Path) -> tuple[str, str]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            nuspecs = [entry for entry in archive.infolist()
+                       if "/" not in entry.filename and entry.filename.lower().endswith(".nuspec")]
+            if len(nuspecs) != 1 or nuspecs[0].file_size > 2 * 1024 * 1024:
+                raise ValueError("package must contain exactly one root nuspec of at most 2 MiB")
+            root = ET.fromstring(archive.read(nuspecs[0]))
+        metadata = root.find("{*}metadata")
+        package_id = metadata.findtext("{*}id") if metadata is not None else None
+        version = metadata.findtext("{*}version") if metadata is not None else None
+        if not package_id or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", package_id):
+            raise ValueError("invalid package ID in nuspec")
+        if not version:
+            raise ValueError("missing package version in nuspec")
+        return package_id.lower(), version_identity(version)
+    except (OSError, zipfile.BadZipFile, ET.ParseError) as error:
+        raise ValueError(f"cannot read package identity from {path.name}") from error
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def select_missing_packages(files: list[Path], config: Path, source: str) -> list[Path]:
+    try:
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        matches = [item for item in settings["sources"] if item.get("name") == source]
+        base = matches[0]["baseURI"] if len(matches) == 1 else None
+        url = urllib.parse.urlsplit(base)
+        if (url.scheme != "https" or not url.hostname or url.username or url.password
+                or url.query or url.fragment or url.path not in ("", "/")):
+            raise ValueError("source baseURI must be an HTTPS origin")
+        username = os.environ.get("NUGET_FEED_USERNAME", "")
+        password = os.environ.get("NUGET_FEED_PASSWORD", "")
+        if not username or not password or ":" in username:
+            raise ValueError("NUGET_FEED_USERNAME and NUGET_FEED_PASSWORD are required")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError("cannot read the selected Sleet source baseURI") from error
+
+    authorization = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
+    opener = urllib.request.build_opener(NoRedirect())
+    base = base.rstrip("/") + "/"
+
+    def fetch(relative: str, allow_missing: bool = False):
+        request = urllib.request.Request(base + relative, headers={"Authorization": authorization})
+        try:
+            return opener.open(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            if allow_missing and status == 404:
+                return None
+            raise ValueError(f"destination read failed (HTTP {status})") from error
+        except (urllib.error.URLError, OSError) as error:
+            raise ValueError("destination read failed") from error
+
+    with fetch("index.json") as response:
+        if response.status != 200:
+            raise ValueError("destination feed index could not be verified")
+
+    missing: list[Path] = []
+    seen: set[tuple[str, str]] = set()
+    indexes: dict[str, dict[str, str]] = {}
+    for path in files:
+        package_id, version = package_identity(path)
+        identity = (package_id, version)
+        if identity in seen:
+            raise ValueError(f"duplicate package identity in export: {package_id} {version}")
+        seen.add(identity)
+        if package_id not in indexes:
+            response = fetch(f"flatcontainer/{package_id}/index.json", allow_missing=True)
+            versions: dict[str, str] = {}
+            if response is not None:
+                try:
+                    with response:
+                        data = json.load(response)
+                    if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
+                        raise ValueError("invalid destination package index")
+                    for entry in data["versions"]:
+                        if not isinstance(entry, str):
+                            raise ValueError("invalid destination package version")
+                        key = version_identity(entry)
+                        if key in versions:
+                            raise ValueError("duplicate destination package identity")
+                        versions[key] = entry.lower()
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError, http.client.HTTPException) as error:
+                    raise ValueError("cannot read destination package index") from error
+            indexes[package_id] = versions
+        stored = indexes[package_id].get(version)
+        if stored is None:
+            missing.append(path)
+            continue
+        remote_path = f"flatcontainer/{package_id}/{stored}/{package_id}.{stored}.nupkg"
+        try:
+            with fetch(remote_path) as response, path.open("rb") as package_file:
+                remote_digest = hashlib.file_digest(response, "sha512").digest()
+                local_digest = hashlib.file_digest(package_file, "sha512").digest()
+        except (OSError, http.client.HTTPException) as error:
+            raise ValueError(f"cannot compare destination package {package_id} {version}") from error
+        if remote_digest != local_digest:
+            raise ValueError(f"destination package differs: {package_id} {version}")
+    return missing
 
 
 def read_manifest(root: Path) -> bytes:
@@ -122,8 +261,10 @@ def main() -> int:
         print(f"migration refused: cannot create staging directory: {error}", file=sys.stderr)
         return 2
     with temporary_dir as temporary:
-        staged = Path(temporary)
+        staged = Path(temporary) / "verified"
+        pending = Path(temporary) / "pending"
         try:
+            staged.mkdir()
             required = sum(source.stat().st_size for source in files)
             required += len(manifest_bytes)
             available = shutil.disk_usage(staged).free
@@ -139,22 +280,35 @@ def main() -> int:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
             (staged / "manifest.json").write_bytes(manifest_bytes)
-            validate_export(staged, manifest_bytes)
+            staged_files = validate_export(staged, manifest_bytes)
+            missing = select_missing_packages(staged_files, args.config, args.source)
+            for package in missing:
+                target = pending / package.relative_to(staged.resolve())
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.link(package, target)
         except OSError as error:
             print(f"migration refused: staging failed: {error}", file=sys.stderr)
             return 2
         except ValueError as error:
-            print(f"migration refused: staged export validation failed: {error}", file=sys.stderr)
+            print(f"migration refused: {error}", file=sys.stderr)
             return 2
-        commands = [
-            ["dotnet", "sleet", "push", str(staged), "--config", str(args.config), "--source", args.source],
-            ["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source],
-        ]
+        commands = []
+        if missing:
+            commands.append(
+                ["dotnet", "sleet", "push", str(pending), "--config", str(args.config), "--source", args.source]
+            )
+        commands.append(["dotnet", "sleet", "validate", "--config", str(args.config), "--source", args.source])
         for command in commands:
             result = subprocess.run(command, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode != 0:
                 print(f"migration stopped: {command[2]} failed (exit {result.returncode})", file=sys.stderr)
                 return result.returncode
+        try:
+            if select_missing_packages(staged_files, args.config, args.source):
+                raise ValueError("destination is missing one or more exported packages after migration")
+        except ValueError as error:
+            print(f"migration stopped: {error}", file=sys.stderr)
+            return 2
     print("migration copy and feed validation completed")
     return 0
 

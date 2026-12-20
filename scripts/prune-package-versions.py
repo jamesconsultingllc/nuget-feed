@@ -91,22 +91,17 @@ def plan_prune(
     if any(pin_key not in versions_by_id[package_id] for package_id in expected_ids):
         raise PlanError("pinned version is missing from one or more package IDs")
 
-    for identity, version in union.items():
-        if any(identity not in versions_by_id[package_id] for package_id in expected_ids):
-            raise PlanError(
-                f"incomplete coordinated inventory: version {version} is missing from one or more package IDs"
-            )
-
-    ordered = sorted(union.values(), key=version_key, reverse=True)
+    complete = {
+        identity: version for identity, version in union.items()
+        if all(identity in versions_by_id[package_id] for package_id in expected_ids)
+    }
+    ordered = sorted(complete.values(), key=version_key, reverse=True)
     newest = ordered[0]
     newest_stable = next(
         (version for version in ordered if VERSION_RE.fullmatch(version).group(5) is None),
         None,
     )
     newest_key = version_key(newest)
-    if any(newest_key not in versions_by_id[package_id] for package_id in expected_ids):
-        raise PlanError("newest version is missing from one or more package IDs")
-
     keep = {pin_key, newest_key}
     if newest_stable is not None:
         keep.add(version_key(newest_stable))
@@ -118,11 +113,17 @@ def plan_prune(
     if len(keep) > max_versions:
         raise PlanError("protected versions exceed the configured retention limit")
 
+    oldest_kept = min(keep)
+    partial_kept = {
+        identity for identity in union
+        if identity not in complete and identity >= oldest_kept
+    }
     deletes = [
         {"id": package_names[package_id], "version": version}
         for package_id in expected_ids
         for version in sorted(
-            (version for identity, version in versions_by_id[package_id].items() if identity not in keep),
+            (version for identity, version in versions_by_id[package_id].items()
+             if identity not in keep and identity not in partial_kept),
             key=version_key,
         )
     ]
@@ -139,6 +140,7 @@ def plan_prune(
         "newest": newest,
         "newest_stable": newest_stable,
         "keep": [version for version in ordered if version_key(version) in keep],
+        "partial_kept": [union[identity] for identity in sorted(partial_kept, reverse=True)],
         "deletes": deletes,
         "pin_outside_newest_four": pin_key not in {version_key(version) for version in ordered[:4]},
     }

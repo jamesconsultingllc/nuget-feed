@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -132,13 +134,20 @@ class PruneTests(unittest.TestCase):
         self.assertFalse(any(prune.version_key(item["version"]) == prune.version_key("1.0.0")
                              for item in plan["deletes"]))
 
-    def test_refuses_incomplete_coordinated_inventory_even_for_non_newest_versions(self):
-        incomplete = {
-            "A": ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"],
-            "B": ["1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"],
+    def test_uneven_histories_keep_complete_releases_and_handle_partial_versions(self):
+        complete = ["1.0.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"]
+        inventory = {
+            "Engine": ["0.9.0", *complete, "1.5.5", "1.7.0"],
+            "Runtime": ["0.9.0", *complete, "1.7.0"],
+            "Engine.Client": complete,
+            "Formats.Email": complete,
         }
-        with self.assertRaisesRegex(prune.PlanError, "incomplete coordinated inventory"):
-            prune.plan_prune(incomplete, ["A", "B"], "1.1.0")
+        plan = prune.plan_prune(inventory, list(inventory), "1.2.0+build")
+        self.assertEqual(plan["keep"], ["1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0"])
+        self.assertEqual(plan["partial_kept"], ["1.7.0", "1.5.5"])
+        self.assertEqual({item["version"] for item in plan["deletes"]}, {"0.9.0", "1.0.0"})
+        self.assertFalse(any(prune.version_key(item["version"]) == prune.version_key("1.2.0")
+                             for item in plan["deletes"]))
 
     def test_matches_package_ids_case_insensitively_and_rejects_case_aliases(self):
         plan = prune.plan_prune(
@@ -170,10 +179,21 @@ class PruneTests(unittest.TestCase):
         self.assertEqual([item["version"] for item in plan["deletes"]],
                          ["1.0.0+build", "2.0.0-rc.1"])
 
-    def test_fails_closed_when_newest_is_missing_from_any_package(self):
+    def test_reports_partial_newer_version_without_deleting_it(self):
         self.inventory[self.ids[1]].remove("1.5.0")
-        with self.assertRaisesRegex(prune.PlanError, "incomplete coordinated inventory"):
-            prune.plan_prune(self.inventory, self.ids, "1.0.0")
+        plan = prune.plan_prune(self.inventory, self.ids, "1.0.0")
+        self.assertEqual(plan["newest"], "1.4.0")
+        self.assertEqual(plan["partial_kept"], ["1.5.0"])
+        self.assertFalse(any(item["version"] == "1.5.0" for item in plan["deletes"]))
+
+    def test_partial_stable_does_not_displace_newest_complete_stable(self):
+        complete = ["1.0.0", "1.1.0", *[f"2.0.0-rc.{i}" for i in range(1, 7)]]
+        inventory = {"Engine": [*complete, "1.2.0"], "Engine.Client": complete}
+        plan = prune.plan_prune(inventory, list(inventory), "2.0.0-rc.5")
+        self.assertEqual(plan["newest_stable"], "1.1.0")
+        self.assertIn("1.1.0", plan["keep"])
+        self.assertNotIn("1.2.0", plan["keep"])
+        self.assertIn("1.2.0", plan["partial_kept"])
 
     def test_allows_one_deleted_version_across_eleven_packages(self):
         ids = [f"Package.{index}" for index in range(11)]
@@ -247,6 +267,16 @@ class PruneTests(unittest.TestCase):
 
 
 class MigrationTests(unittest.TestCase):
+    def select_all_then_none(self):
+        first = True
+
+        def select(files, *_args):
+            nonlocal first
+            result = files if first else []
+            first = False
+            return result
+        return select
+
     def make_symlink(self, link, target, is_directory=False):
         try:
             link.symlink_to(target, target_is_directory=is_directory)
@@ -286,6 +316,7 @@ class MigrationTests(unittest.TestCase):
 
             with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
                     patch.object(Path, "read_bytes", read_manifest_only), \
+                    patch.object(migrate, "select_missing_packages", side_effect=self.select_all_then_none()), \
                     patch.object(migrate.hashlib, "file_digest", wraps=hashlib.file_digest) as digest, \
                     patch.object(migrate.subprocess, "run",
                                  return_value=subprocess.CompletedProcess([], 0)) as run, \
@@ -456,15 +487,148 @@ class MigrationTests(unittest.TestCase):
             def run(command, **_kwargs):
                 if command[2] == "push":
                     self.assertNotEqual(Path(command[3]), root)
-                    self.assertEqual(len(migrate.validate_export(Path(command[3]))), 1)
+                    self.assertEqual([path.name for path in Path(command[3]).rglob("*.nupkg")],
+                                     ["listed.nupkg"])
                     self.assertNotIn("--skip-existing", command)
                 return subprocess.CompletedProcess(command, 0)
 
             with patch.object(sys, "argv", ["migrate", "--export-dir", str(root), "--apply"]), \
+                    patch.object(migrate, "select_missing_packages", side_effect=self.select_all_then_none()), \
                     patch.object(migrate.subprocess, "run", side_effect=run) as sleet, \
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(migrate.main(), 0)
             self.assertEqual(sleet.call_count, 2)
+
+    def test_resume_compares_existing_bytes_and_pushes_only_missing_packages(self):
+        self.check_resume(existing_differs=False)
+
+    def test_resume_refuses_existing_package_with_different_bytes(self):
+        self.check_resume(existing_differs=True)
+
+    def test_failed_push_stops_before_validation(self):
+        self.check_resume(existing_differs=False, push_fails=True)
+
+    def test_resume_all_existing_packages_runs_only_validation(self):
+        self.check_resume(existing_differs=False, all_existing=True)
+
+    def test_post_push_comparison_refuses_changed_destination(self):
+        self.check_resume(existing_differs=False, corrupt_after_push=True)
+
+    def test_destination_read_failure_stops_before_push(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "listed.nupkg").write_bytes(b"fixture")
+            (root / "manifest.json").write_text(json.dumps({"packages": [{
+                "path": "listed.nupkg", "sha512": hashlib.sha512(b"fixture").hexdigest()
+            }]}), encoding="utf-8")
+            config = root / "sleet.json"
+            config.write_text(json.dumps({"sources": [
+                {"name": "feed", "baseURI": "https://feed.example/"}
+            ]}), encoding="utf-8")
+
+            def unavailable(request, timeout):
+                raise urllib.error.HTTPError(request.full_url, 403, "forbidden", {}, None)
+
+            stderr = io.StringIO()
+            with patch.dict(migrate.os.environ, {
+                "NUGET_FEED_USERNAME": "test", "NUGET_FEED_PASSWORD": "pass"
+            }), patch.object(sys, "argv", [
+                "migrate", "--export-dir", str(root), "--config", str(config), "--apply"
+            ]), patch.object(migrate.urllib.request, "build_opener",
+                            return_value=SimpleNamespace(open=unavailable)), \
+                    patch.object(migrate.subprocess, "run") as run, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                self.assertEqual(migrate.main(), 2)
+            self.assertIn("destination read failed (HTTP 403)", stderr.getvalue())
+            self.assertNotIn("pass", stderr.getvalue())
+            run.assert_not_called()
+
+    def check_resume(self, existing_differs, push_fails=False, all_existing=False, corrupt_after_push=False):
+        class Response(io.BytesIO):
+            status = 200
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            export = root / "export"
+            export.mkdir()
+            packages = []
+            for package_id in ("existing", "missing"):
+                path = export / f"{package_id}.nupkg"
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr(f"{package_id}.nuspec",
+                                     f"<package><metadata><id>{package_id}</id>"
+                                     "<version>1.0.0+build</version></metadata></package>")
+                packages.append(path)
+            (export / "manifest.json").write_text(json.dumps({"packages": [
+                {"path": path.name, "sha512": hashlib.sha512(path.read_bytes()).hexdigest()}
+                for path in packages
+            ]}), encoding="utf-8")
+            config = root / "sleet.json"
+            config.write_text(json.dumps({"sources": [
+                {"name": "feed", "baseURI": "https://feed.example/"}
+            ]}), encoding="utf-8")
+            original = packages[0].read_bytes()
+            responses = {
+                "/index.json": b"{}",
+                "/flatcontainer/existing/index.json": b'{"versions":["1.0.0.0"]}',
+                "/flatcontainer/existing/1.0.0.0/existing.1.0.0.0.nupkg":
+                    b"different" if existing_differs else original,
+            }
+            if all_existing:
+                responses["/flatcontainer/missing/index.json"] = b'{"versions":["1.0.0"]}'
+                responses["/flatcontainer/missing/1.0.0/missing.1.0.0.nupkg"] = packages[1].read_bytes()
+            calls = []
+
+            def open_request(request, timeout):
+                self.assertEqual(timeout, 60)
+                self.assertEqual(request.get_header("Authorization"), "Basic dGVzdDpwYXNz")
+                path = urllib.parse.urlsplit(request.full_url).path
+                if path not in responses:
+                    raise urllib.error.HTTPError(request.full_url, 404, "not found", {}, None)
+                return Response(responses[path])
+
+            def run(command, **_kwargs):
+                calls.append(command[2])
+                if command[2] == "push":
+                    self.assertNotIn("--force", command)
+                    self.assertNotIn("--skip-existing", command)
+                    self.assertEqual(
+                        [path.name for path in Path(command[3]).rglob("*.nupkg")],
+                        ["missing.nupkg"],
+                    )
+                    if push_fails:
+                        return subprocess.CompletedProcess(command, 7)
+                    responses["/flatcontainer/missing/index.json"] = b'{"versions":["1.0.0"]}'
+                    responses["/flatcontainer/missing/1.0.0/missing.1.0.0.nupkg"] = (
+                        b"changed" if corrupt_after_push else packages[1].read_bytes()
+                    )
+                return subprocess.CompletedProcess(command, 0)
+
+            stderr = io.StringIO()
+            with patch.dict(migrate.os.environ, {
+                "NUGET_FEED_USERNAME": "test", "NUGET_FEED_PASSWORD": "pass"
+            }), patch.object(sys, "argv", [
+                "migrate", "--export-dir", str(export), "--config", str(config), "--apply"
+            ]), patch.object(migrate.urllib.request, "build_opener",
+                            return_value=SimpleNamespace(open=open_request)), \
+                    patch.object(migrate.subprocess, "run", side_effect=run), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                result = migrate.main()
+            if existing_differs:
+                self.assertEqual(result, 2)
+                self.assertIn("destination package differs: existing 1.0.0", stderr.getvalue())
+                self.assertEqual(calls, [])
+            elif push_fails:
+                self.assertEqual(result, 7)
+                self.assertIn("push failed", stderr.getvalue())
+                self.assertEqual(calls, ["push"])
+            elif corrupt_after_push:
+                self.assertEqual(result, 2)
+                self.assertIn("destination package differs: missing 1.0.0", stderr.getvalue())
+                self.assertEqual(calls, ["push", "validate"])
+            else:
+                self.assertEqual(result, 0)
+                self.assertEqual(calls, ["validate"] if all_existing else ["push", "validate"])
 
     def test_staging_disk_space_is_checked_before_copy_or_push(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -498,13 +662,15 @@ class MigrationTests(unittest.TestCase):
 
             def run(command, **_kwargs):
                 if command[2] == "push":
-                    self.assertEqual(Path(command[3]).parent, staging)
-                    self.assertEqual(len(migrate.validate_export(Path(command[3]))), 1)
+                    self.assertEqual(Path(command[3]).parent.parent, staging)
+                    self.assertEqual([path.name for path in Path(command[3]).rglob("*.nupkg")],
+                                     ["listed.nupkg"])
                 return subprocess.CompletedProcess(command, 0)
 
             with patch.object(sys, "argv", [
                 "migrate", "--export-dir", str(export), "--staging-dir", str(staging), "--apply"
-            ]), patch.object(migrate.subprocess, "run", side_effect=run), \
+            ]), patch.object(migrate, "select_missing_packages", side_effect=self.select_all_then_none()), \
+                    patch.object(migrate.subprocess, "run", side_effect=run), \
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(migrate.main(), 0)
 
