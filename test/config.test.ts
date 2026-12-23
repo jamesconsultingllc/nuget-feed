@@ -15,6 +15,15 @@ type WorkerConfig = ReturnType<typeof cloudflareConfig>["worker"];
 type Domain = string | { hostname: string; production: boolean; previews: boolean };
 
 const sources = import.meta.glob("../src/**/*.ts", { query: "?raw", import: "default", eager: true });
+const sleetConfigs = import.meta.glob("../eng/sleet*.json", { query: "?raw", import: "default", eager: true });
+
+type SleetSource = { name: string; bucketName: string; serviceURL: string; baseURI: string };
+
+function sleetSources(file: string): SleetSource[] {
+  const raw = sleetConfigs[`../eng/${file}`];
+  expect(raw, `eng/${file}`).toBeTypeOf("string");
+  return (JSON.parse(String(raw)) as { sources: SleetSource[] }).sources;
+}
 
 function workerFor(isPreview: boolean): WorkerConfig {
   return cloudflareConfig({ isPreview, mode: "production" }).worker;
@@ -73,6 +82,26 @@ describe("Worker configuration", () => {
     expect(JSON.stringify(preview.domains)).not.toContain(productionHost);
     expect(JSON.stringify(preview.env)).not.toContain(`"${productionBucket}"`);
     expect(JSON.stringify(preview.env)).not.toContain(productionHost);
+  });
+
+  it("points the preview Sleet config only at the preview bucket and host", () => {
+    const [source, ...others] = sleetSources("sleet.preview.json");
+    expect(others).toEqual([]);
+    expect(source.name).toBe("preview");
+    expect(source.bucketName).toBe(previewBucket);
+    const base = new URL(source.baseURI);
+    expect(base.protocol).toBe("https:");
+    expect(base.hostname.endsWith(`.${previewHost}`)).toBe(true);
+    expect(source.serviceURL).toBe("https://$CLOUDFLARE_ACCOUNT_ID$.r2.cloudflarestorage.com");
+
+    const text = String(sleetConfigs["../eng/sleet.preview.json"]);
+    expect(text).not.toContain(productionHost);
+    expect(text).not.toContain(`"${productionBucket}"`);
+    expect(text).not.toMatch(/accessKey|secret|password|token/i);
+
+    const [feed] = sleetSources("sleet.json");
+    expect(feed.bucketName).toBe(productionBucket);
+    expect(new URL(feed.baseURI).hostname).toBe(productionHost);
   });
 
   it("keeps the preview host outside the production host, so their Access cookies stay apart", () => {
