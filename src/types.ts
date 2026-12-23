@@ -40,4 +40,5 @@ export interface AuthResult {
 export interface RouteResult {
   key: string;
   requestClass: RequestClass;
+  requiresGalleryPage?: boolean;
 }

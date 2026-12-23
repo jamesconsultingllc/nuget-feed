@@ -44,12 +44,12 @@ const fixtureObjects: Record<string, string | Uint8Array> = {
   "flatcontainer/example.assets/1.0.0/icon": iconBytes,
   "flatcontainer/example.assets/1.0.0/readme": packageAssets.readme,
   "search/query": '{"data":[]}',
-  "autocomplete/query": '{"data":[]}'
+  "autocomplete/query": '{"data":[]}',
+  "sleet.packageindex.json": '{"packages":{"Anonymize.Engine":["1.1.0","1.0.0"]},"symbols":{}}'
 };
 // Sleet writes these next to the feed. They are seeded so that a 404 shows the route is closed.
 const managementObjects: Record<string, string> = {
   "sleet.settings.json": '{"feedSettings":[]}',
-  "sleet.packageindex.json": '{"packages":{"Anonymize.Engine":["1.1.0","1.0.0"]},"symbols":{}}',
   "sleet.symbols.packageindex.json": '{"packages":{}}',
   ".lock": "locked",
   "catalog/index.json": "{}",
@@ -501,12 +501,58 @@ describe("private feed Worker", () => {
     }
   });
 
+  it("keeps the package index closed while the feed has no gallery page", async () => {
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const open = await SELF.fetch(request("sleet.packageindex.json", { headers }));
+    expect(open.status).toBe(200);
+    expect(open.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+    expect(await open.text()).toBe(fixtureObjects["sleet.packageindex.json"]);
+
+    await env.FEED.delete("index.html");
+    try {
+      for (const method of ["GET", "HEAD"]) {
+        const get = vi.spyOn(env.FEED, "get");
+        const head = vi.spyOn(env.FEED, "head");
+        const closed = await SELF.fetch(request("sleet.packageindex.json", { method, headers }));
+        expect(closed.status, method).toBe(404);
+        expectHeaders(closed, fileSecurityHeaders);
+        expect(get).not.toHaveBeenCalled();
+        expect(head.mock.calls).toEqual([["index.html"]]);
+        vi.restoreAllMocks();
+      }
+    } finally {
+      await env.FEED.put("index.html", galleryHtml);
+    }
+  });
+
+  it("challenges the package index without credentials before reading R2", async () => {
+    const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
+    const response = await SELF.fetch(request("sleet.packageindex.json"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 when R2 throws while checking for the gallery page", async () => {
+    const head = vi.spyOn(env.FEED, "head").mockRejectedValue(new Error("fixture failure"));
+    const response = await SELF.fetch(request("sleet.packageindex.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(503);
+    expect(head).toHaveBeenCalledWith("index.html");
+  });
+
   it("maps the gallery paths to the page without sharing route objects", () => {
     const root = normalizeRoute("/");
     expect(root).toEqual({ key: "index.html", requestClass: "gallery" });
     root!.key = "sleet.settings.json";
     expect(normalizeRoute("/")?.key).toBe("index.html");
     expect(normalizeRoute("/index.html")).toEqual({ key: "index.html", requestClass: "gallery" });
+    expect(normalizeRoute("/sleet.packageindex.json")).toEqual({
+      key: "sleet.packageindex.json", requestClass: "gallery", requiresGalleryPage: true
+    });
   });
 
   it.each([

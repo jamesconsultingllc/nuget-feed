@@ -1,7 +1,7 @@
 import { authenticate } from "./auth";
 import { logRequest, deniedClass } from "./log";
 import { evaluatePreconditions } from "./preconditions";
-import { normalizeRoute } from "./routes";
+import { galleryPage, normalizeRoute } from "./routes";
 import { errorResponse, notModifiedResponse, objectResponse } from "./respond";
 import type { FeedEnv, RequestClass } from "./types";
 
@@ -49,9 +49,13 @@ export default {
             requestClass = route.requestClass;
             let result: R2Object | R2ObjectBody | null | undefined;
             try {
-              result = request.method === "HEAD"
-                ? await env.FEED.head(route.key)
-                : await env.FEED.get(route.key);
+              if (route.requiresGalleryPage && (await env.FEED.head(galleryPage)) === null) {
+                result = null;
+              } else {
+                result = request.method === "HEAD"
+                  ? await env.FEED.head(route.key)
+                  : await env.FEED.get(route.key);
+              }
             } catch {
               response = errorResponse(503, "service unavailable", { retry: true });
               err = "r2";

@@ -3,9 +3,11 @@ import type { RequestClass, RouteResult } from "./types";
 export const galleryPage = "index.html";
 
 // Sleet's package gallery is a single page at the feed root. Readers sign in to it like any other path.
+// It lists the feed from sleet.packageindex.json, which is opened only while the feed has the page.
 const galleryRoutes = new Map<string, RouteResult>([
   ["/", { key: galleryPage, requestClass: "gallery" }],
-  ["/index.html", { key: galleryPage, requestClass: "gallery" }]
+  ["/index.html", { key: galleryPage, requestClass: "gallery" }],
+  ["/sleet.packageindex.json", { key: "sleet.packageindex.json", requestClass: "gallery", requiresGalleryPage: true }]
 ]);
 
 const resourcePath = new RegExp(
