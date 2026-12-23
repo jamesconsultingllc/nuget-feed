@@ -103,21 +103,23 @@ export default {
           response = errorResponse(500, "misconfigured");
           errors.push("config");
         } else {
-          if (!basic.configured) errors.push("config");
           const outcome: AccessOutcome = access.state === "on"
             ? await verifyAccess(request, access)
             : "absent";
           if (outcome === "ok") {
             signIn = "access";
-          } else if (outcome === "keys-unavailable") {
-            response = errorResponse(503, "service unavailable", { retry: true });
-            errors.push("access-keys");
           } else {
-            if (outcome === "invalid") errors.push("access-token");
-            response = errorResponse(401, "unauthorized", {
-              challenge: wantsChallenge(request, url.pathname, access)
-            });
-            requestClass = "denied";
+            if (!basic.configured) errors.push("config");
+            if (outcome === "keys-unavailable") {
+              response = errorResponse(503, "service unavailable", { retry: true });
+              errors.push("access-keys");
+            } else {
+              if (outcome === "invalid") errors.push("access-token");
+              response = errorResponse(401, "unauthorized", {
+                challenge: wantsChallenge(request, url.pathname, access)
+              });
+              requestClass = "denied";
+            }
           }
         }
 

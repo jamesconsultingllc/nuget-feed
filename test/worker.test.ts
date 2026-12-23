@@ -92,8 +92,8 @@ describe("private feed Worker", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
 
-  it("uses the Free plan default CPU limit without an explicit limit", () => {
-    expect(cloudflareConfig.worker).not.toHaveProperty("limits");
+  it.each([false, true])("uses the Free plan default CPU limit without an explicit limit (preview: %s)", (isPreview) => {
+    expect(cloudflareConfig({ isPreview, mode: "production" }).worker).not.toHaveProperty("limits");
   });
 
   it("challenges unauthenticated requests with a non-cacheable response", async () => {

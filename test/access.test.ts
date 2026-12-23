@@ -511,7 +511,7 @@ describe("Cloudflare Access sign-in", () => {
       const noVerifiers = accessEnv({ READ_VERIFIERS: undefined });
       const allowed = await call(withCookie("index.json", await token(current)), noVerifiers);
       expect(allowed.status).toBe(200);
-      expect(lastLog()).toMatchObject({ auth: "access", err: "config" });
+      expect(lastLog()).toMatchObject({ auth: "access", err: "" });
 
       const refused = await call(feedRequest("index.json", { Authorization: basic() }), noVerifiers);
       expect(refused.status).toBe(401);
