@@ -1,6 +1,18 @@
-import { cacheControlFor, contentTypeFor } from "./routes";
+import { cacheControlFor, contentSecurityPolicyFor, contentTypeFor, galleryPage } from "./routes";
 
-const baseHeaders = { "X-Content-Type-Options": "nosniff" };
+// The gallery has browsers hold a reader's sign-in for this origin, so other sites may
+// not frame, embed or be referred from any response.
+function securityHeaders(key?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": contentSecurityPolicyFor(key),
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin"
+  };
+  if (key === galleryPage) headers["Cross-Origin-Opener-Policy"] = "same-origin";
+  return headers;
+}
 
 export function errorResponse(
   status: number,
@@ -8,7 +20,7 @@ export function errorResponse(
   options: { challenge?: boolean; retry?: boolean; allow?: boolean } = {}
 ): Response {
   const headers = new Headers({
-    ...baseHeaders,
+    ...securityHeaders(),
     "Content-Type": "text/plain; charset=utf-8",
     "Cache-Control": "private, no-store"
   });
@@ -26,7 +38,7 @@ export function objectResponse(
   method: "GET" | "HEAD"
 ): Response {
   const headers = new Headers({
-    ...baseHeaders,
+    ...securityHeaders(key),
     "Content-Type": contentTypeFor(key, object.httpMetadata?.contentType),
     "Cache-Control": cacheControlFor(),
     "Content-Length": String(object.size)
@@ -44,11 +56,25 @@ export function objectResponse(
   });
 }
 
-export function notModifiedResponse(etag: string): Response {
+// For a body the Worker has already read, such as the styled gallery page.
+export function bytesResponse(key: string, body: Uint8Array<ArrayBuffer>, etag: string, method: "GET" | "HEAD"): Response {
+  return new Response(method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      ...securityHeaders(key),
+      "Content-Type": contentTypeFor(key, undefined),
+      "Cache-Control": cacheControlFor(),
+      "Content-Length": String(body.byteLength),
+      ETag: etag
+    }
+  });
+}
+
+export function notModifiedResponse(key: string, etag: string): Response {
   return new Response(null, {
     status: 304,
     headers: {
-      ...baseHeaders,
+      ...securityHeaders(key),
       ETag: etag,
       "Cache-Control": cacheControlFor()
     }

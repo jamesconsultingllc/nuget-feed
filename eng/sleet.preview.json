@@ -1,0 +1,16 @@
+{
+  "sources": [
+    {
+      "name": "preview",
+      "type": "s3",
+      "provider": "r2",
+      "bucketName": "nuget-feed-preview",
+      "serviceURL": "https://$CLOUDFLARE_ACCOUNT_ID$.r2.cloudflarestorage.com",
+      "baseURI": "https://develop.nuget-preview.jamesconsulting.biz/",
+      "compress": false
+    }
+  ],
+  "config": {
+    "feedLockTimeoutMinutes": 30
+  }
+}

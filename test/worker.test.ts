@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedEnv } from "../src/types";
 import { authenticate, resetVerifierCacheForTests } from "../src/auth";
@@ -27,8 +27,10 @@ function request(path: string, options: RequestInit = {}): Request {
 }
 
 const iconBytes = Uint8Array.from(atob(packageAssets.iconBase64), (byte) => byte.charCodeAt(0));
+const galleryHtml = "<!DOCTYPE html><title>Sleet package feed</title><p>gallery fixture</p>\n";
 const fixtureObjects: Record<string, string | Uint8Array> = {
   "index.json": JSON.stringify(feedIndex),
+  "index.html": galleryHtml,
   "registration/anonymize.engine/index.json": "{}",
   "registration/anonymize.engine/1.1.0.json": "{}",
   "registration/_example/index.json": "{}",
@@ -42,11 +44,40 @@ const fixtureObjects: Record<string, string | Uint8Array> = {
   "flatcontainer/example.assets/1.0.0/icon": iconBytes,
   "flatcontainer/example.assets/1.0.0/readme": packageAssets.readme,
   "search/query": '{"data":[]}',
-  "autocomplete/query": '{"data":[]}'
+  "autocomplete/query": '{"data":[]}',
+  "sleet.packageindex.json": '{"packages":{"Anonymize.Engine":["1.1.0","1.0.0"]},"symbols":{}}'
+};
+// Sleet writes these next to the feed. They are seeded so that a 404 shows the route is closed.
+const managementObjects: Record<string, string> = {
+  "sleet.settings.json": '{"feedSettings":[]}',
+  "sleet.symbols.packageindex.json": '{"packages":{}}',
+  ".lock": "locked",
+  "catalog/index.json": "{}",
+  "badges/v/anonymize.engine.svg": "<svg />",
+  "symbols/fixture.pdb": "pdb"
+};
+const pageSecurityHeaders = {
+  "Content-Security-Policy": "frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff"
+};
+const fileSecurityHeaders = {
+  ...pageSecurityHeaders,
+  "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
+  "Cross-Origin-Opener-Policy": null
 };
 
+function expectHeaders(response: Response, expected: Record<string, string | null>): void {
+  for (const [name, value] of Object.entries(expected)) {
+    expect(response.headers.get(name), name).toBe(value);
+  }
+}
+
 async function seedFeed(): Promise<void> {
-  for (const [key, value] of Object.entries(fixtureObjects)) {
+  for (const [key, value] of Object.entries({ ...fixtureObjects, ...managementObjects })) {
     await env.FEED.put(key, value, {
       httpMetadata: { contentType: key.endsWith(".json") ? "application/json" : "application/octet-stream" }
     });
@@ -61,8 +92,8 @@ describe("private feed Worker", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
   });
 
-  it("uses the Free plan default CPU limit without an explicit limit", () => {
-    expect(cloudflareConfig.worker).not.toHaveProperty("limits");
+  it.each([false, true])("uses the Free plan default CPU limit without an explicit limit (preview: %s)", (isPreview) => {
+    expect(cloudflareConfig({ isPreview, mode: "production" }).worker).not.toHaveProperty("limits");
   });
 
   it("challenges unauthenticated requests with a non-cacheable response", async () => {
@@ -70,6 +101,7 @@ describe("private feed Worker", () => {
     expect(response.status).toBe(401);
     expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expectHeaders(response, fileSecurityHeaders);
     expect(await response.text()).toBe("unauthorized");
   });
 
@@ -175,6 +207,10 @@ describe("private feed Worker", () => {
     expect(response.headers.get("Content-Length")).toBe(String(fixtureObjects[key].length));
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expectHeaders(response, key === "index.html" ? pageSecurityHeaders : fileSecurityHeaders);
+    if (key === "index.html") {
+      expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    }
     if (key.endsWith(".json") || key.endsWith(".nuspec") || key.startsWith("search/") || key.startsWith("autocomplete/")) {
       expect(response.headers.get("Content-Type")).toBe(
         key.endsWith(".nuspec") ? "application/octet-stream" : "application/json; charset=utf-8"
@@ -233,7 +269,7 @@ describe("private feed Worker", () => {
     const revoked = await worker.fetch(request(key, { headers }), {
       ...env,
       READ_VERIFIERS: JSON.stringify({ pc: verifierValues[1] })
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(revoked.status).toBe(401);
     expect(revoked.headers.get("Cache-Control")).toBe("private, no-store");
   });
@@ -352,7 +388,7 @@ describe("private feed Worker", () => {
     const response = await worker.fetch(request("index.json", {
       method: "HEAD",
       headers: { Authorization: basic("ci", credentials.ci), "If-None-Match": object!.httpEtag }
-    }), env);
+    }), env, createExecutionContext());
     expect(response.status).toBe(304);
     expect(get).not.toHaveBeenCalled();
     expect(head).toHaveBeenCalledWith("index.json");
@@ -387,21 +423,136 @@ describe("private feed Worker", () => {
 
   it.each([
     ".feedlock",
-    "sleet.settings.json",
-    "catalog/x",
-    "badges/x",
-    "index.html",
+    ...Object.keys(managementObjects),
+    "index.htm",
+    "Index.html",
+    "index.html/",
+    "index.json/",
     "flatcontainer%2fanonymize.engine/index.json",
     "flatcontainer//anonymize.engine/index.json",
     "INDEX.JSON",
-    ""
+    "/"
   ])("denies path %s without an R2 read", async (path) => {
     const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
     const response = await SELF.fetch(request(path, {
       headers: { Authorization: basic("ci", credentials.ci) }
     }));
     expect(response.status).toBe(404);
+    expectHeaders(response, fileSecurityHeaders);
     expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+  });
+
+  it.each(["", "index.html"])("serves the gallery page at /%s with page headers", async (path) => {
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const response = await SELF.fetch(request(path, { headers }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expectHeaders(response, pageSecurityHeaders);
+    expect(await response.text()).toBe(galleryHtml);
+
+    const head = await SELF.fetch(request(path, { method: "HEAD", headers }));
+    expect(head.status).toBe(200);
+    expect(head.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+    expectHeaders(head, pageSecurityHeaders);
+    expect(await head.text()).toBe("");
+
+    const notModified = await SELF.fetch(request(path, {
+      headers: { ...headers, "If-None-Match": response.headers.get("ETag")! }
+    }));
+    expect(notModified.status).toBe(304);
+    expectHeaders(notModified, pageSecurityHeaders);
+  });
+
+  it.each(["", "index.html"])("challenges /%s without credentials before reading R2", async (path) => {
+    const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
+    for (const method of ["GET", "HEAD"]) {
+      const response = await SELF.fetch(request(path, { method }));
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+      expectHeaders(response, fileSecurityHeaders);
+    }
+    const wrong = await SELF.fetch(request(path, { headers: { Authorization: basic("ci", "wrong") } }));
+    expect(wrong.status).toBe(401);
+    const post = await SELF.fetch(request(path, {
+      method: "POST", headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(post.status).toBe(405);
+    expect(post.headers.get("Allow")).toBe("GET, HEAD");
+    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 at / when the feed has no gallery page", async () => {
+    await env.FEED.delete("index.html");
+    try {
+      for (const path of ["", "index.html"]) {
+        const response = await SELF.fetch(request(path, {
+          headers: { Authorization: basic("ci", credentials.ci) }
+        }));
+        expect(response.status, path).toBe(404);
+        expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
+      }
+    } finally {
+      await env.FEED.put("index.html", galleryHtml);
+    }
+  });
+
+  it("keeps the package index closed while the feed has no gallery page", async () => {
+    const headers = { Authorization: basic("ci", credentials.ci) };
+    const open = await SELF.fetch(request("sleet.packageindex.json", { headers }));
+    expect(open.status).toBe(200);
+    expect(open.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
+    expect(await open.text()).toBe(fixtureObjects["sleet.packageindex.json"]);
+
+    await env.FEED.delete("index.html");
+    try {
+      for (const method of ["GET", "HEAD"]) {
+        const get = vi.spyOn(env.FEED, "get");
+        const head = vi.spyOn(env.FEED, "head");
+        const closed = await SELF.fetch(request("sleet.packageindex.json", { method, headers }));
+        expect(closed.status, method).toBe(404);
+        expectHeaders(closed, fileSecurityHeaders);
+        expect(get).not.toHaveBeenCalled();
+        expect(head.mock.calls).toEqual([["index.html"]]);
+        vi.restoreAllMocks();
+      }
+    } finally {
+      await env.FEED.put("index.html", galleryHtml);
+    }
+  });
+
+  it("challenges the package index without credentials before reading R2", async () => {
+    const get = vi.spyOn(env.FEED, "get");
+    const head = vi.spyOn(env.FEED, "head");
+    const response = await SELF.fetch(request("sleet.packageindex.json"));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("WWW-Authenticate")).toBe('Basic realm="nuget", charset="UTF-8"');
+    expect(get).not.toHaveBeenCalled();
+    expect(head).not.toHaveBeenCalled();
+  });
+
+  it("returns 503 when R2 throws while checking for the gallery page", async () => {
+    const head = vi.spyOn(env.FEED, "head").mockRejectedValue(new Error("fixture failure"));
+    const response = await SELF.fetch(request("sleet.packageindex.json", {
+      headers: { Authorization: basic("ci", credentials.ci) }
+    }));
+    expect(response.status).toBe(503);
+    expect(head).toHaveBeenCalledWith("index.html");
+  });
+
+  it("maps the gallery paths to the page without sharing route objects", () => {
+    const root = normalizeRoute("/");
+    expect(root).toEqual({ key: "index.html", requestClass: "gallery" });
+    root!.key = "sleet.settings.json";
+    expect(normalizeRoute("/")?.key).toBe("index.html");
+    expect(normalizeRoute("/index.html")).toEqual({ key: "index.html", requestClass: "gallery" });
+    expect(normalizeRoute("/sleet.packageindex.json")).toEqual({
+      key: "sleet.packageindex.json", requestClass: "gallery", requiresGalleryPage: true
+    });
   });
 
   it.each([
@@ -472,7 +623,7 @@ describe("private feed Worker", () => {
   });
 
   it("rejects HTTP requests without a challenge", async () => {
-    const response = await worker.fetch(new Request("http://feed.example/index.json"), env);
+    const response = await worker.fetch(new Request("http://feed.example/index.json"), env, createExecutionContext());
     expect(response.status).toBe(400);
     expect(response.headers.has("WWW-Authenticate")).toBe(false);
   });
@@ -483,7 +634,8 @@ describe("private feed Worker", () => {
     const get = vi.spyOn(env.FEED, "get");
     const response = await worker.fetch(
       request("index.json"),
-      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv
+      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv,
+      createExecutionContext()
     );
     expect(response.status).toBe(500);
     expect(response.headers.get("WWW-Authenticate")).toBeNull();
@@ -502,7 +654,11 @@ describe("private feed Worker", () => {
 
   it("reports a missing FEED binding as a configuration error", async () => {
     const logger = vi.spyOn(console, "log").mockImplementation(() => {});
-    const response = await worker.fetch(request("index.json"), { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv);
+    const response = await worker.fetch(
+      request("index.json"),
+      { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv,
+      createExecutionContext()
+    );
     expect(response.status).toBe(500);
     expect(response.headers.get("WWW-Authenticate")).toBeNull();
     expect(JSON.parse(String(logger.mock.calls[0][0])).err).toBe("config");
@@ -515,10 +671,19 @@ describe("private feed Worker", () => {
     }));
     const line = String(logger.mock.calls[0][0]);
     const record = JSON.parse(line) as Record<string, unknown>;
-    expect(Object.keys(record).sort()).toEqual(["class", "err", "method", "ms", "ray", "reader", "status"]);
+    expect(Object.keys(record).sort()).toEqual(["auth", "class", "err", "method", "ms", "ray", "reader", "status"]);
     expect(record.reader).toBe("ci");
+    expect(record.auth).toBe("basic");
     expect(record.ray).toBe("fixture-ray");
     expect(line).not.toContain(credentials.ci);
     expect(line).not.toContain(btoa(`ci:${credentials.ci}`));
+  });
+
+  it("logs gallery page reads in the gallery class", async () => {
+    const logger = vi.spyOn(console, "log").mockImplementation(() => {});
+    await SELF.fetch(request("", { headers: { Authorization: basic("ci", credentials.ci) } }));
+    const record = JSON.parse(String(logger.mock.calls[0][0])) as Record<string, unknown>;
+    expect(record.class).toBe("gallery");
+    expect(record.status).toBe(200);
   });
 });

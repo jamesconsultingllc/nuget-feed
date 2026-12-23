@@ -55,16 +55,18 @@ function dateMatches(header: string, uploaded: Date, before: boolean): boolean {
   return before ? modified <= timestamp : modified > timestamp;
 }
 
+// Date conditions are skipped for a representation without a modification date of its own.
 export function evaluatePreconditions(
   request: Request,
-  object: Pick<R2Object, "httpEtag" | "uploaded">
+  object: Pick<R2Object, "httpEtag"> & Partial<Pick<R2Object, "uploaded">>
 ): 304 | 412 | null {
   const ifMatch = request.headers.get("If-Match");
   if (ifMatch !== null) {
     if (!etagMatches(ifMatch, object.httpEtag, false)) return 412;
   } else {
     const unmodifiedSince = request.headers.get("If-Unmodified-Since");
-    if (unmodifiedSince !== null && dateMatches(unmodifiedSince, object.uploaded, false)) return 412;
+    if (unmodifiedSince !== null && object.uploaded !== undefined &&
+        dateMatches(unmodifiedSince, object.uploaded, false)) return 412;
   }
 
   const ifNoneMatch = request.headers.get("If-None-Match");
@@ -72,7 +74,8 @@ export function evaluatePreconditions(
     if (etagMatches(ifNoneMatch, object.httpEtag, true)) return 304;
   } else {
     const modifiedSince = request.headers.get("If-Modified-Since");
-    if (modifiedSince !== null && dateMatches(modifiedSince, object.uploaded, true)) return 304;
+    if (modifiedSince !== null && object.uploaded !== undefined &&
+        dateMatches(modifiedSince, object.uploaded, true)) return 304;
   }
   return null;
 }
