@@ -3,7 +3,8 @@
 // own styles when it serves the page, so the page in the feed stays exactly as Sleet wrote it.
 // Hierarchy comes from Sleet's sizes and weights; a disabled pager button is told apart by normal
 // weight instead of fading. White on Sleet's dark note background is 11.9:1, so that background is
-// one shade darker.
+// one shade darker. No dark link colour can reach 4.5:1 on the hover background and also 3:1 against
+// white text, so links inside readme text are underlined instead of told apart by colour alone.
 export const galleryStyle = [
   "",
   "/* Added by the feed's Worker: white text in dark mode, text and links of at least 4.5:1 in both",
@@ -11,6 +12,7 @@ export const galleryStyle = [
   ":root{--fg:#fff;--muted:#fff;--warn-bg:#423418;--link:#62abf5}",
   ":root[data-theme=\"light\"]{--link:#0f6cbd}",
   "a,.pkg:hover .pkg-id{color:var(--link)}",
+  ".readme a{text-decoration:underline}",
   ".dot,.off{opacity:1}",
   "#search::placeholder{opacity:1}",
   ".pager .off{color:var(--muted);font-weight:400}",
@@ -24,7 +26,7 @@ export const galleryStyle = [
 ].join("\n");
 
 // The page's own policy allows only hashed style blocks; a test checks this matches galleryStyle.
-export const galleryStyleHash = "sha256-DSq/Bl8oCdPgiiydJhrhleoAAjR/oIC0wwMO31NbpPI=";
+export const galleryStyleHash = "sha256-Vp6eXpMi9bgcxlDHUXL88SOpJqcZTnEl3uavZCF++pk=";
 
 // Part of the styled page's ETag, so a new style block never matches a copy with the old one.
 const styleTag = galleryStyleHash.slice(7).replace(/[^A-Za-z0-9]/g, "").slice(0, 12);
