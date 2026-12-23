@@ -33,6 +33,7 @@ def load_module(name, filename):
 
 prune = load_module("prune_package_versions", "prune-package-versions.py")
 migrate = load_module("migrate_feed", "migrate-feed.py")
+sample = load_module("make_sample_feed", "make-sample-feed.py")
 from nuget_version import parse_version
 from json_input import DuplicateJsonKeyError, loads as strict_json_loads
 
@@ -1105,6 +1106,92 @@ class MigrationTests(unittest.TestCase):
                     patch.object(migrate.subprocess, "run", side_effect=run), \
                     redirect_stdout(io.StringIO()):
                 self.assertEqual(migrate.main(), 0)
+
+
+class SampleFeedTests(unittest.TestCase):
+    def test_refuses_the_production_feed_and_anything_but_an_https_origin(self):
+        for value in [
+            "https://nuget.jamesconsulting.biz/",
+            "https://NUGET.jamesconsulting.biz",
+            "https://preview.nuget.jamesconsulting.biz/",
+            "http://develop.nuget-preview.jamesconsulting.biz/",
+            "https://develop.nuget-preview.jamesconsulting.biz/feed/",
+            "https://user:secret@develop.nuget-preview.jamesconsulting.biz/",
+            "https://develop.nuget-preview.jamesconsulting.biz:8443/",
+            "https://develop.nuget-preview.jamesconsulting.biz/?x=1",
+        ]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sample.preview_base_uri(value)
+        self.assertEqual(sample.preview_base_uri("https://Develop.nuget-preview.jamesconsulting.biz"),
+                         "https://develop.nuget-preview.jamesconsulting.biz/")
+
+    def test_refuses_production_before_writing_anything(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "out"
+            with redirect_stderr(io.StringIO()) as errors:
+                code = sample.main(["--out", str(out), "--base-uri", "https://nuget.jamesconsulting.biz/"])
+            self.assertEqual(code, 1)
+            self.assertIn("production", errors.getvalue())
+            self.assertFalse(out.exists())
+
+    def test_refuses_a_folder_that_is_not_empty(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "keep.txt").write_text("keep", encoding="utf-8")
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(sample.main(["--out", temporary, "--packages-only"]), 1)
+            self.assertEqual([path.name for path in Path(temporary).iterdir()], ["keep.txt"])
+
+    def test_writes_made_up_packages_that_nuget_can_read(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(sample.main(["--out", temporary, "--packages-only"]), 0)
+            packages = sorted((Path(temporary) / "packages").glob("*.nupkg"))
+            self.assertEqual(len(packages), len(sample.SAMPLES))
+            for path, item in zip(packages, sorted(sample.SAMPLES, key=lambda s: f"{s['id']}.{s['version']}.nupkg")):
+                self.assertEqual(migrate.package_identity(path), (item["id"].lower(), item["version"]))
+                with zipfile.ZipFile(path) as archive:
+                    names = archive.namelist()
+                self.assertEqual("README.md" in names, item["readme"])
+                self.assertEqual("icon.png" in names, item["icon"])
+                self.assertTrue(item["id"].startswith("Example."))
+
+    def test_packages_are_reproducible(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            one = sample.write_packages(Path(first))
+            two = sample.write_packages(Path(second))
+            self.assertEqual([path.read_bytes() for path in one], [path.read_bytes() for path in two])
+
+    def test_builds_a_local_feed_with_the_gallery_and_uploads_nothing(self):
+        commands = []
+
+        def run(command, cwd, check):
+            commands.append(command)
+            if command[5:6] == ["init"]:
+                config = json.loads(Path(command[command.index("--config") + 1]).read_text(encoding="utf-8"))
+                self.assertEqual(config["sources"], [{
+                    "name": "sample", "type": "local", "path": str(Path(out) / "feed"),
+                    "baseURI": "https://develop.nuget-preview.jamesconsulting.biz/"
+                }])
+                (Path(out) / "feed" / "index.html").write_text("<!DOCTYPE html>", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as out:
+            feed = sample.build_feed(Path(out), sample.DEFAULT_BASE_URI, run=run)
+            self.assertEqual(feed, Path(out) / "feed")
+        self.assertEqual([command[:4] for command in commands[:1]], [["dotnet", "tool", "restore"]])
+        self.assertEqual([command[5] for command in commands[1:]], ["init", "push", "validate"])
+        self.assertIn("galleryenabled:true", commands[1])
+        for command in commands[1:]:
+            self.assertEqual(command[command.index("--source") + 1], "sample")
+
+    def test_fails_when_sleet_fails_or_writes_no_gallery(self):
+        with tempfile.TemporaryDirectory() as out:
+            with self.assertRaisesRegex(RuntimeError, "exit code 3"):
+                sample.build_feed(Path(out) / "a", sample.DEFAULT_BASE_URI,
+                                  run=lambda command, cwd, check: subprocess.CompletedProcess(command, 3))
+            with self.assertRaisesRegex(RuntimeError, "index.html"):
+                sample.build_feed(Path(out) / "b", sample.DEFAULT_BASE_URI,
+                                  run=lambda command, cwd, check: subprocess.CompletedProcess(command, 0))
 
 
 if __name__ == "__main__":
