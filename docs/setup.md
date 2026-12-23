@@ -19,6 +19,7 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 | BaGetter rollback window (Q8) | 14 days | Confirm before retirement. |
 | macOS credential storage (Q9) | User-level NuGet config with mode `0600` | Follow the macOS steps below on each machine. |
 | Release retention question (Q1) | Keep newest stable release and Desktop pin within five coordinated versions | Read the pin from the current engine mirror for every prune. |
+| Package gallery | Off: the feed was initialized with `galleryenabled:false`. The Worker serves Sleet's page to signed-in readers only once the feed has `index.html` | Decide whether to turn it on; first make the engine changes in [Package gallery](#package-gallery). |
 
 Bucket provisioning and the remaining owner-only actions still require approval.
 
@@ -95,6 +96,30 @@ Before any destructive prune, the coordinator must integrate this repository's p
 
 - [ ] Integrate apply-mode pruning into `anonymize`'s serialized publish/prune workflow and confirm the inventory is fresh before every run.
 
+## Package gallery
+
+The feed was initialized with the gallery off (O8). The Worker serves Sleet's gallery page at `/` and `/index.html` to signed-in readers once the feed has one, and answers 404 until then. `sleet.packageindex.json`, which the page reads to list packages, is served only while the feed has `index.html`. Turning the gallery on or off changes only files on the feed; the Worker reads R2 on every request, so neither needs a Worker change or redeploy.
+
+Before turning it on, change the engine repository (`anonymize`) so its feed checks accept the gallery:
+
+1. `push-sleet-feed.py` rejects every service-index resource whose URL contains `#` (`under_base`). `sleet gallery update` adds a `PackageDetailsUriTemplate/5.1.0` resource at `https://nuget.jamesconsulting.biz/index.html#package/{id}/{version}`. Accept exactly that resource type at exactly that URL, and keep rejecting `#` in every other resource. Without this, every dual publish and the `nuget-feed-init` index check fail once the gallery is on.
+2. `init-sleet-feed.py` runs `sleet init --set galleryenabled:false`, and Sleet's `init` fails when the feed's settings differ. Once the gallery is on, change it to `galleryenabled:true`, with the `nuget-feed-init` step name, comments and their tests, or a re-run of `nuget-feed-init` fails.
+3. Add a manual, `develop`-only workflow that runs `gallery update` or `gallery remove` through `push-sleet-feed.py`'s `sleet_runner`, as `init-sleet-feed.py` runs `init`: in the `nuget-feed` environment, with the existing R2 token secrets and `CLOUDFLARE_ACCOUNT_ID`, in the `nuget-feed-write` concurrency group. Then check with `JCFEED_READ` that `/` returns 200 with the reader credential and 401 without.
+
+To turn the gallery on, after the engine change and after Workers Builds has deployed a Worker with the gallery routes:
+
+1. Run `gallery update` through that engine workflow. To run it locally instead, pause every other writer first, set the R2 token in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and the account ID in `CLOUDFLARE_ACCOUNT_ID`, then run `dotnet sleet gallery update --config eng/sleet.json --source feed`. It writes `index.html`, adds the `PackageDetailsUriTemplate` resource to `index.json`, sets `galleryenabled:true`, and changes no package.
+2. In a private browser window, open `https://nuget.jamesconsulting.biz/` and sign in with a reader credential. Check the package list, the filter, a package, a version and its `.nuspec`. Without a credential, every path must return 401. Signed in, `https://nuget.jamesconsulting.biz/sleet.settings.json` must return 404.
+
+To turn the gallery off, run `gallery remove` the same way (`dotnet sleet gallery remove --config eng/sleet.json --source feed`). It deletes `index.html`, removes the `PackageDetailsUriTemplate` resource from `index.json`, and sets `galleryenabled:false`, so later pushes do not add the gallery back. From the next request, the Worker returns 404 for `/`, `/index.html` and `sleet.packageindex.json`. Then put `galleryenabled:false` back in `init-sleet-feed.py`. To remove the gallery routes from the Worker too, revert the gallery change and let Workers Builds deploy it.
+
+Notes for readers and the owner:
+
+- The page signs in with the browser's own Basic sign-in dialog. The browser keeps the credential until it is closed and sends it with the page's requests to this host; the page holds no credential and has no sign-out button. On a shared machine, use a private window and close it afterwards.
+- The page shows nothing a NuGet client with the same credential cannot already read. `sleet.packageindex.json` lists the same package IDs and versions as `search/query`.
+- Readme images from other sites load without a referrer. Images from hosts outside nuget.org's image allowlist wait until the reader selects **Show images**.
+- Sleet 8.1.0's page does not fully meet WCAG 2.2 AA. A readme task-list checkbox has no label (1.3.1, critical, only when a readme has a task list); focus is lost when the view changes (2.4.3); the filter's result count is not announced (4.1.3); dependency tables have no headers (1.3.1). These need fixing in Sleet; this repository serves the page unchanged.
+
 ## Owner or coordinator steps from the design
 
 - [ ] **O1 — Confirm bucket.** The host is `nuget.jamesconsulting.biz`; confirm the lowercase bucket name and remaining open questions before provisioning.
@@ -104,7 +129,7 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
 - [ ] **O6 — Run the qualification script.** Use a disposable bucket prefix or a second test bucket; verify Sleet locking, validation, deletion, and `forcePathStyle` behavior before production use.
 - [ ] **O7 — Freeze and export BaGetter.** Pause publish and prune workflows, export every package from a LAN machine, and keep the export archive and manifest offline.
-- [ ] **O8 — Seed and verify the feed.** After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Confirm the Worker in the source `baseURI` reads the same bucket as Sleet and keep all other writers paused. Set `NUGET_FEED_USERNAME` and `NUGET_FEED_PASSWORD` in the process environment to a Worker reader credential without recording it in shell history or logs. Run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it checks existing packages by hash, pushes missing packages without `--skip-existing` or `--force`, runs Sleet validate, and rechecks destination hashes. A mismatch or failed push stops the migration. Staging requires a filesystem supporting hard links; use `--staging-dir` to choose one with enough space. Unset the reader credential afterward. Verify every package hash independently through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly.
+- [ ] **O8 — Seed and verify the feed.** After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Confirm the Worker in the source `baseURI` reads the same bucket as Sleet and keep all other writers paused. Set `NUGET_FEED_USERNAME` and `NUGET_FEED_PASSWORD` in the process environment to a Worker reader credential without recording it in shell history or logs. Run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it checks existing packages by hash, pushes missing packages without `--skip-existing` or `--force`, runs Sleet validate, and rechecks destination hashes. A mismatch or failed push stops the migration. Staging requires a filesystem supporting hard links; use `--staging-dir` to choose one with enough space. Unset the reader credential afterward. Verify every package hash independently through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly. The gallery stays off here; to add it later, see [Package gallery](#package-gallery).
 - [ ] **O9 — Merge migration and resume publishing.** Merge the migration changes and resume publish workflows; verify the next dual-publish cycle and restore probe.
 - [ ] **O10 — Approve the consumer cutover.** Merge the config switch only after clean-cache restore passes on all four runner types.
 - [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config using the macOS steps above, then use the fresh-packages-directory credential check above.
@@ -121,5 +146,5 @@ Before any destructive prune, the coordinator must integrate this repository's p
 - [ ] `scripts/new-credential.mjs` is not implemented; credential generation remains an owner operation and needs a reviewed local helper.
 - [ ] `scripts/bagetter-export.py` is not implemented; a LAN-only exporter and manifest producer are required before migration.
 - [ ] `scripts/verify-feed.py` is not implemented; hash verification through the Worker is required before cutover.
-- [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability.
+- [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability. Its `PackageDetailsUriTemplate/5.1.0` resource has the URL shape that `sleet gallery update` wrote to a local Sleet 8.1.0 test feed.
 - [ ] `RUNBOOK.md` is not implemented; token rotation, reader management, lock recovery, restore probing and backup recovery still need an operational runbook.

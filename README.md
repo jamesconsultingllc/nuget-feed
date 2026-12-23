@@ -1,6 +1,6 @@
 # Private NuGet feed
 
-This repository contains the read-only Cloudflare Worker for the private NuGet feed, a Sleet R2 source configuration, a coordinated retention planner, and a migration-copy utility. The Worker serves only authenticated NuGet v3 GET and HEAD requests. It has no upload or delete route.
+This repository contains the read-only Cloudflare Worker for the private NuGet feed, a Sleet R2 source configuration, a coordinated retention planner, and a migration-copy utility. The Worker serves only authenticated GET and HEAD requests: NuGet v3 client paths and, when the feed has one, Sleet's package gallery page. It has no upload or delete route.
 
 ## Local checks
 
@@ -20,9 +20,21 @@ Worker tests run in Cloudflare's Workers pool and seed an isolated local R2 buck
 
 `src/index.ts` enforces HTTPS, GET/HEAD-only access, read authentication, the resource allowlist, and safe R2 response handling. Reader secrets are represented by `READ_VERIFIERS`, a JSON object mapping reader IDs to SHA-256 digests of `id:password`. Logs contain only the fields listed in the design and never include request headers or query strings.
 
-All authenticated responses, including package downloads and 304 responses, use `Cache-Control: private, no-store`. This prevents a client or intermediary from reusing a fresh package response after that reader's credential is revoked; conditional ETag requests still work because the Worker authenticates and evaluates them on every request. Flat-container paths use normalized NuGet versions, which omit SemVer `+` build metadata; paths containing `+` are rejected. Package IDs may contain underscores, including a leading underscore.
+Every response, including 401, 404 and 304 responses, sends `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin` and a `Content-Security-Policy` with `frame-ancestors 'none'`. Every response except the gallery page also gets `default-src 'none'` in that policy, so a feed file opened directly in a browser, such as a `.nuspec` stored as `application/xml`, cannot run script. All authenticated responses, including package downloads and 304 responses, use `Cache-Control: private, no-store`. This prevents a client or intermediary from reusing a fresh package response after that reader's credential is revoked; conditional ETag requests still work because the Worker authenticates and evaluates them on every request. Flat-container paths use normalized NuGet versions, which omit SemVer `+` build metadata; paths containing `+` are rejected. Package IDs may contain underscores, including a leading underscore.
 
 The feed source is `https://nuget.jamesconsulting.biz/index.json`. `cloudflare.config.ts` sets its custom domain; `eng/sleet.json` uses the same base URI and resolves `$CLOUDFLARE_ACCOUNT_ID$` from the environment at runtime. The owner deploys through Cloudflare Workers Builds on `main`, not GitHub Actions. Sleet credentials are supplied through `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, never stored in the config. See [`docs/setup.md`](docs/setup.md) for owner setup.
+
+## Package gallery
+
+Sleet 8.1.0 can write a package gallery, a single `index.html` page at the feed root that lists the packages, filters them by ID, and shows each version's details, dependencies, readme and `.nuspec`. The feed was created with the gallery off. The Worker serves the page at `/` and `/index.html` only to signed-in readers, with the same Basic sign-in, 401 challenge and GET/HEAD-only rule as every other path. The page builds its links from its own address and uses `#` routes, so it works at `/` without a redirect.
+
+The page reads only files the Worker already serves to NuGet clients (`registration/{id}/index.json` and the flat container's `icon`, `readme`, `.nuspec` and `.nupkg` files), plus `sleet.packageindex.json`, the list of package IDs and versions. The Worker serves `sleet.packageindex.json` only while R2 holds `index.html`, so on a feed without the gallery it stays closed. `sleet.settings.json`, `sleet.symbols.packageindex.json`, the lock file, catalog, badge and symbol files, and every other path stay closed. Browsers send the reader's saved Basic credential with the page's own requests after one sign-in; the page holds no credential.
+
+The page is sent as `text/html; charset=utf-8`. Its own `<meta>` content security policy is unchanged; the Worker's header policy only adds `frame-ancestors 'none'`, which a `<meta>` policy cannot set, and browsers apply both policies. The page also gets `Cross-Origin-Opener-Policy: same-origin`.
+
+To turn the gallery on, run `dotnet sleet gallery update` against the feed; to turn it off, run `dotnet sleet gallery remove`. No Worker change or redeploy is needed for either: without `index.html`, `/`, `/index.html` and `sleet.packageindex.json` return 404 to signed-in readers. The engine repository's feed checks must accept the gallery's `PackageDetailsUriTemplate/5.1.0` resource before the gallery is turned on, because that resource's URL contains `#`. See [`docs/setup.md`](docs/setup.md#package-gallery) for the owner steps.
+
+Sleet's page has known accessibility gaps, listed in [`docs/setup.md`](docs/setup.md#package-gallery). They are in Sleet's page, which this repository serves unchanged.
 
 ## Retention and migration
 
