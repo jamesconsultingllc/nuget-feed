@@ -66,7 +66,7 @@ const pageSecurityHeaders = {
 };
 const fileSecurityHeaders = {
   ...pageSecurityHeaders,
-  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+  "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox",
   "Cross-Origin-Opener-Policy": null
 };
 

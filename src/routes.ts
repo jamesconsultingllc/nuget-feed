@@ -58,8 +58,10 @@ export function cacheControlFor(): string {
   return "private, no-store";
 }
 
-// Adds to the gallery's own meta policy, which cannot set frame-ancestors. Any other feed file,
-// such as a nuspec that R2 labels application/xml, may not run script if opened directly.
+// Adds to the gallery's own meta policy, which cannot set frame-ancestors. Any other response, such as a
+// nuspec that R2 labels application/xml, may not run script, submit a form or set a base URL if opened directly.
 export function contentSecurityPolicyFor(key?: string): string {
-  return key === galleryPage ? "frame-ancestors 'none'" : "default-src 'none'; frame-ancestors 'none'";
+  return key === galleryPage
+    ? "frame-ancestors 'none'"
+    : "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
 }
