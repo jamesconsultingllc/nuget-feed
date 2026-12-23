@@ -599,6 +599,45 @@ describe("Cloudflare Access sign-in", () => {
         expect(certFetches()).toBe(2);
       });
 
+      it("refuses requests waiting on a failed refetch for a new key id with 503, not 401", async () => {
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        const keys = heldKeys();
+        clock.mockReturnValue(start + 31_000);
+        const fetching = call(withCookie("index.json", await token(next)));
+        const waiting = call(withCookie("index.json", await token(next)));
+        expect(await settled(waiting)).toBe(pending);
+        keys.fail();
+        expect(await statuses([fetching, waiting])).toEqual([503, 503]);
+        expect(lastLog()).toMatchObject({ status: 503, err: "access-keys" });
+
+        clock.mockReturnValue(start + 41_000);
+        expect((await call(withCookie("index.json", await token(next)))).status).toBe(503);
+        expect(lastLog()).toMatchObject({ status: 503, err: "access-keys" });
+        expect(certFetches()).toBe(2);
+      });
+
+      it("lets another request refetch for a new key id when the refetch never finishes", async () => {
+        const clock = vi.spyOn(Date, "now");
+        let time = Date.now();
+        clock.mockImplementation(() => time);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        heldKeys();
+        time += 31_000;
+        void call(withCookie("index.json", await token(next)));
+        await delay(10);
+        expect(certFetches()).toBe(2);
+
+        serveKeys(next, current);
+        time += 7_000;
+        expect((await call(withCookie("index.json", await token(next)))).status).toBe(200);
+        expect(certFetches()).toBe(3);
+      });
+
       it("never makes Basic wait on a key fetch in progress", async () => {
         const keys = heldKeys();
         const waiting = call(withCookie("index.json", await token(current)));

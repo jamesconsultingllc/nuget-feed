@@ -68,13 +68,20 @@ interface KeySet {
   readonly kids: ReadonlySet<string>;
 }
 
+// One fetch of the keys. Only the request that started it settles it; if that request ends first, the
+// attempt stays pending and stops counting once its lease runs out.
+interface Attempt {
+  readonly startedAt: number;
+  readonly until: number;
+  outcome: "pending" | "ok" | "failed";
+  endedAt: number;
+}
+
 interface KeyState {
   readonly certsUrl: string;
   keys: KeySet | undefined;
   fetchedAt: number;
-  refresh: { until: number } | undefined;
-  lastAttempt: number;
-  lastFailure: number;
+  attempt: Attempt | undefined;
 }
 
 // Public signing keys and fetch times, shared by every request in this isolate. Only plain data is shared.
@@ -85,14 +92,7 @@ let keyState: KeyState | undefined;
 
 function stateFor(certsUrl: string): KeyState {
   if (keyState?.certsUrl !== certsUrl) {
-    keyState = {
-      certsUrl,
-      keys: undefined,
-      fetchedAt: -Infinity,
-      refresh: undefined,
-      lastAttempt: -Infinity,
-      lastFailure: -Infinity
-    };
+    keyState = { certsUrl, keys: undefined, fetchedAt: -Infinity, attempt: undefined };
   }
   return keyState;
 }
@@ -162,25 +162,25 @@ async function fetchKeySet(certsUrl: string): Promise<KeySet> {
   return { jwks, kids: new Set(jwks.keys.map((key) => key.kid as string)) };
 }
 
-// Runs in the calling request and returns whether it got the keys. The lease only tells other requests
-// to wait or to keep using cached keys; if this request ends early, the lease lapses on its own.
+// Runs in the calling request and returns whether it got the keys. Other requests only read the attempt
+// to wait, keep using cached keys, or take over once its lease runs out.
 async function refresh(state: KeyState): Promise<boolean> {
   const startedAt = Date.now();
-  const lease = { until: startedAt + refreshLeaseMs };
-  state.refresh = lease;
-  state.lastAttempt = startedAt;
+  const attempt: Attempt = { startedAt, until: startedAt + refreshLeaseMs, outcome: "pending", endedAt: NaN };
+  state.attempt = attempt;
   try {
     const keys = await fetchKeySet(state.certsUrl);
     if (startedAt >= state.fetchedAt) {
       state.keys = keys;
       state.fetchedAt = startedAt;
     }
+    attempt.outcome = "ok";
     return true;
   } catch {
-    state.lastFailure = Date.now();
+    attempt.outcome = "failed";
     return false;
   } finally {
-    if (state.refresh === lease) state.refresh = undefined;
+    attempt.endedAt = Date.now();
   }
 }
 
@@ -201,7 +201,8 @@ async function keyFor(header: JWSHeaderParameters, certsUrl: string): Promise<Cr
   // request starts or finishes is always seen on the next pass.
   for (;;) {
     const now = Date.now();
-    const refreshing = state.refresh !== undefined && now < state.refresh.until;
+    const attempt = state.attempt;
+    const refreshing = attempt?.outcome === "pending" && now < attempt.until;
     const age = now - state.fetchedAt;
     const keys = state.keys;
     // While another request refreshes, keys that were fresh until moments ago stay in use.
@@ -209,21 +210,24 @@ async function keyFor(header: JWSHeaderParameters, certsUrl: string): Promise<Cr
       (age < keyMaxAgeMs || (refreshing && age < keyMaxAgeMs + refreshLeaseMs));
 
     if (usable && keys.kids.has(kid)) return createLocalJWKSet(keys.jwks)(header);
-    if (!refreshing) {
-      if (usable) {
-        // An unknown key id may mean Access rotated its key. Fetch again, at most once per cooldown.
-        if (fetched === false) throw new KeysUnavailableError();
-        if (fetched === true || now - state.lastAttempt < refetchCooldownMs) throw new Error("unknown key id");
-      } else if (fetched !== undefined || now - state.lastFailure < refetchCooldownMs) {
-        // After a failed fetch, wait for the cooldown before asking again.
-        throw new KeysUnavailableError();
-      }
-      fetched = await refresh(state);
-    } else {
+    if (refreshing) {
       if (waits >= maxWaitSteps) throw new KeysUnavailableError();
       waits += 1;
       await pause(waitStepMs);
+      continue;
     }
+    // Each request fetches at most once.
+    if (fetched !== undefined) throw fetched && usable ? new Error("unknown key id") : new KeysUnavailableError();
+    // After a failed fetch, wait for the cooldown before asking again.
+    if (attempt?.outcome === "failed" && now - attempt.endedAt < refetchCooldownMs) {
+      throw new KeysUnavailableError();
+    }
+    // An unknown key id may mean Access rotated its key. A fetch that succeeded within the cooldown has
+    // already shown that Access does not use it, so fetch again at most once per cooldown.
+    if (usable && attempt?.outcome === "ok" && now - attempt.startedAt < refetchCooldownMs) {
+      throw new Error("unknown key id");
+    }
+    fetched = await refresh(state);
   }
 }
 
