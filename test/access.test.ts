@@ -1,4 +1,4 @@
-import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWK, JWTPayload } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -642,7 +642,7 @@ describe("Cloudflare Access sign-in", () => {
         expect(certFetches()).toBe(3);
       });
 
-      it("keeps its key fetch alive with waitUntil, so the keys are stored even if its request is canceled", async () => {
+      it("hands its own key fetch to waitUntil, which stores the keys without waiting on the request", async () => {
         const keys = heldKeys();
         const ctx = createExecutionContext();
         const waitUntil = vi.spyOn(ctx, "waitUntil");
@@ -650,15 +650,17 @@ describe("Cloudflare Access sign-in", () => {
         await delay(10);
         expect(certFetches()).toBe(1);
         expect(waitUntil).toHaveBeenCalledTimes(1);
+        const registered = waitUntil.mock.calls[0][0];
+        expect(await settled(registered)).toBe(pending);
         keys.release();
-        await waitOnExecutionContext(ctx);
-        expect((await fetching).status).toBe(200);
+        await registered;
 
         const cached = createExecutionContext();
         const idle = vi.spyOn(cached, "waitUntil");
         expect((await call(withCookie("index.json", await token(current)), accessEnv(), cached)).status).toBe(200);
         expect(idle).not.toHaveBeenCalled();
         expect(certFetches()).toBe(1);
+        expect((await fetching).status).toBe(200);
       });
 
       it("never makes Basic wait on a key fetch in progress", async () => {
