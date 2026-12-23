@@ -10,6 +10,10 @@ const galleryRoutes = new Map<string, RouteResult>([
   ["/sleet.packageindex.json", { key: "sleet.packageindex.json", requestClass: "gallery", requiresGalleryPage: true }]
 ]);
 
+export function isGalleryPage(pathname: string): boolean {
+  return galleryRoutes.get(pathname)?.key === galleryPage;
+}
+
 const resourcePath = new RegExp(
   "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9_][a-z0-9._-]*/index\\.json|registration/[a-z0-9_][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/index\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/[a-z0-9][a-z0-9.-]*/(?:[a-z0-9_][a-z0-9._-]*\\.(?:nupkg|nuspec)|icon|readme))$"
 );

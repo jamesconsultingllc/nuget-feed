@@ -666,8 +666,9 @@ describe("private feed Worker", () => {
     }));
     const line = String(logger.mock.calls[0][0]);
     const record = JSON.parse(line) as Record<string, unknown>;
-    expect(Object.keys(record).sort()).toEqual(["class", "err", "method", "ms", "ray", "reader", "status"]);
+    expect(Object.keys(record).sort()).toEqual(["auth", "class", "err", "method", "ms", "ray", "reader", "status"]);
     expect(record.reader).toBe("ci");
+    expect(record.auth).toBe("basic");
     expect(record.ray).toBe("fixture-ray");
     expect(line).not.toContain(credentials.ci);
     expect(line).not.toContain(btoa(`ci:${credentials.ci}`));
