@@ -42,9 +42,10 @@ export function styleGalleryPage(html: string): string | null {
   const meta = policies[0];
   const metaEnd = meta.index + meta[0].length;
   if (metaEnd > headEnd) return null;
-  // Browsers decode character references before splitting the policy on ";", so a policy that has one
-  // is left alone rather than split differently from the browser.
-  if (meta[1].includes("&")) return null;
+  // Browsers decode character references before splitting the policy on ";", and split only on ASCII
+  // whitespace, so a policy with "&" or anything outside printable ASCII is left alone rather than
+  // read differently from the browser.
+  if (/[^\x20-\x7e]|&/.test(meta[1])) return null;
 
   const directives = meta[1].split(";");
   if (directives.some((directive) => /^\s*style-src-(?:elem|attr)\s/i.test(directive))) return null;

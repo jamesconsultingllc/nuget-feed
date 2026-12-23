@@ -95,6 +95,7 @@ describe("gallery page styles", () => {
     ["allows styles by origin only", page(sleetPolicy.replace("style-src 'sha256-c3R5bGU='", "style-src 'self'"))],
     ["has a style-src-elem directive", page(`${sleetPolicy}; style-src-elem 'sha256-c3R5bGU='`)],
     ["has an HTML entity in its policy, which the browser decodes before splitting", page(sleetPolicy.replace("style-src 'sha256-c3R5bGU='", "style-src 'sha256-c3R5bGU=' &amp;script-src 'unsafe-eval'"))],
+    ["has whitespace in its policy that browsers do not split on", page(sleetPolicy.replace("style-src 'sha256-c3R5bGU='", "style-src\u00a0'sha256-c3R5bGU='"))],
     ["has no style block in its head", page(sleetPolicy, "")],
     ["has its styles before the policy", page().replace("<meta charset=\"utf-8\">", "<style>a{}</style>\n<meta charset=\"utf-8\">")
       .replace(/<style>\n:root[^<]*<\/style>\n/, "")],
