@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWK, JWTPayload } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,8 +121,12 @@ function lastLog(): Record<string, unknown> {
   return JSON.parse(logLines[logLines.length - 1]) as Record<string, unknown>;
 }
 
-async function call(request: Request, feedEnv: FeedEnv = accessEnv()): Promise<Response> {
-  return worker.fetch(request, feedEnv);
+async function call(
+  request: Request,
+  feedEnv: FeedEnv = accessEnv(),
+  ctx: ExecutionContext = createExecutionContext()
+): Promise<Response> {
+  return worker.fetch(request, feedEnv, ctx);
 }
 
 describe("Cloudflare Access sign-in", () => {
@@ -636,6 +640,25 @@ describe("Cloudflare Access sign-in", () => {
         time += 7_000;
         expect((await call(withCookie("index.json", await token(next)))).status).toBe(200);
         expect(certFetches()).toBe(3);
+      });
+
+      it("keeps its key fetch alive with waitUntil, so the keys are stored even if its request is canceled", async () => {
+        const keys = heldKeys();
+        const ctx = createExecutionContext();
+        const waitUntil = vi.spyOn(ctx, "waitUntil");
+        const fetching = call(withCookie("index.json", await token(current)), accessEnv(), ctx);
+        await delay(10);
+        expect(certFetches()).toBe(1);
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+        keys.release();
+        await waitOnExecutionContext(ctx);
+        expect((await fetching).status).toBe(200);
+
+        const cached = createExecutionContext();
+        const idle = vi.spyOn(cached, "waitUntil");
+        expect((await call(withCookie("index.json", await token(current)), accessEnv(), cached)).status).toBe(200);
+        expect(idle).not.toHaveBeenCalled();
+        expect(certFetches()).toBe(1);
       });
 
       it("never makes Basic wait on a key fetch in progress", async () => {

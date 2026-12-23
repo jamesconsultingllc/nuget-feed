@@ -68,8 +68,9 @@ interface KeySet {
   readonly kids: ReadonlySet<string>;
 }
 
-// One fetch of the keys. Only the request that started it settles it; if that request ends first, the
-// attempt stays pending and stops counting once its lease runs out.
+// One fetch of the keys. Only the request that started it settles it. That request keeps the fetch alive
+// with its own waitUntil, so the fetch finishes even if the request is canceled; if it still never
+// settles, it stops counting once its lease runs out.
 interface Attempt {
   readonly startedAt: number;
   readonly until: number;
@@ -188,7 +189,11 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function keyFor(header: JWSHeaderParameters, certsUrl: string): Promise<CryptoKey> {
+async function keyFor(
+  header: JWSHeaderParameters,
+  certsUrl: string,
+  ctx: Pick<ExecutionContext, "waitUntil">
+): Promise<CryptoKey> {
   if (header.alg !== "RS256" || typeof header.kid !== "string" || header.kid === "") {
     throw new Error("unexpected token header");
   }
@@ -227,20 +232,25 @@ async function keyFor(header: JWSHeaderParameters, certsUrl: string): Promise<Cr
     if (usable && attempt?.outcome === "ok" && now - attempt.startedAt < refetchCooldownMs) {
       throw new Error("unknown key id");
     }
-    fetched = await refresh(state);
+    // The request's own waitUntil keeps the fetch running if this request is canceled, so a client that
+    // drops its connection cannot leave the claim pending and hold up everyone else.
+    const done = refresh(state);
+    ctx.waitUntil(done);
+    fetched = await done;
   }
 }
 
 export async function verifyAccess(
   request: Request,
-  settings: Extract<AccessSettings, { state: "on" }>
+  settings: Extract<AccessSettings, { state: "on" }>,
+  ctx: Pick<ExecutionContext, "waitUntil">
 ): Promise<AccessOutcome> {
   const token = accessToken(request);
   if (token === null) return "absent";
   if (token.length > maxTokenLength || !tokenPattern.test(token)) return "invalid";
 
   try {
-    await jwtVerify(token, (header) => keyFor(header, settings.certsUrl), {
+    await jwtVerify(token, (header) => keyFor(header, settings.certsUrl, ctx), {
       algorithms: ["RS256"],
       issuer: settings.issuer,
       audience: settings.audience,

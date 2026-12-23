@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { env } from "cloudflare:test";
+import { createExecutionContext, env } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import cloudflareConfig, {
   previewBucket,
@@ -134,7 +134,7 @@ describe("a preview missing its bindings", () => {
     const response = await worker.fetch(previewRequest(), {
       ACCESS_TEAM_DOMAIN: "feed-test.cloudflareaccess.com",
       ACCESS_AUD: "0".repeat(64)
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(response.status).toBe(500);
     expect(await response.text()).toBe("misconfigured");
   });
@@ -142,7 +142,7 @@ describe("a preview missing its bindings", () => {
   it("fails closed without any sign-in secret", async () => {
     const response = await worker.fetch(previewRequest({ Authorization: `Basic ${btoa("ci:test-password")}` }), {
       FEED: env.FEED
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(response.status).toBe(500);
     expect(response.headers.get("WWW-Authenticate")).toBeNull();
   });
@@ -151,7 +151,7 @@ describe("a preview missing its bindings", () => {
     const response = await worker.fetch(previewRequest({ Cookie: "CF_Authorization=a.b.c" }), {
       FEED: env.FEED,
       ACCESS_AUD: "0".repeat(64)
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(response.status).toBe(500);
   });
 
@@ -160,7 +160,7 @@ describe("a preview missing its bindings", () => {
       FEED: env.FEED,
       ACCESS_TEAM_DOMAIN: "feed-test.cloudflareaccess.com",
       ACCESS_AUD: "0".repeat(64)
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(response.status).toBe(401);
   });
 });

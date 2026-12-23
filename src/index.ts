@@ -83,7 +83,7 @@ function wantsChallenge(request: Request, pathname: string, access: AccessSettin
 }
 
 export default {
-  async fetch(request: Request, env: FeedEnv): Promise<Response> {
+  async fetch(request: Request, env: FeedEnv, ctx: ExecutionContext): Promise<Response> {
     const started = Date.now();
     const url = new URL(request.url);
     let reader = "-";
@@ -123,7 +123,7 @@ export default {
           errors.push("config");
         } else {
           const outcome: AccessOutcome = access.state === "on"
-            ? await verifyAccess(request, access)
+            ? await verifyAccess(request, access, ctx)
             : "absent";
           if (outcome === "ok") {
             signIn = "access";

@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedEnv } from "../src/types";
 import { authenticate, resetVerifierCacheForTests } from "../src/auth";
@@ -269,7 +269,7 @@ describe("private feed Worker", () => {
     const revoked = await worker.fetch(request(key, { headers }), {
       ...env,
       READ_VERIFIERS: JSON.stringify({ pc: verifierValues[1] })
-    } as FeedEnv);
+    } as FeedEnv, createExecutionContext());
     expect(revoked.status).toBe(401);
     expect(revoked.headers.get("Cache-Control")).toBe("private, no-store");
   });
@@ -388,7 +388,7 @@ describe("private feed Worker", () => {
     const response = await worker.fetch(request("index.json", {
       method: "HEAD",
       headers: { Authorization: basic("ci", credentials.ci), "If-None-Match": object!.httpEtag }
-    }), env);
+    }), env, createExecutionContext());
     expect(response.status).toBe(304);
     expect(get).not.toHaveBeenCalled();
     expect(head).toHaveBeenCalledWith("index.json");
@@ -623,7 +623,7 @@ describe("private feed Worker", () => {
   });
 
   it("rejects HTTP requests without a challenge", async () => {
-    const response = await worker.fetch(new Request("http://feed.example/index.json"), env);
+    const response = await worker.fetch(new Request("http://feed.example/index.json"), env, createExecutionContext());
     expect(response.status).toBe(400);
     expect(response.headers.has("WWW-Authenticate")).toBe(false);
   });
@@ -634,7 +634,8 @@ describe("private feed Worker", () => {
     const get = vi.spyOn(env.FEED, "get");
     const response = await worker.fetch(
       request("index.json"),
-      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv
+      { ...env, READ_VERIFIERS: readVerifiers } as unknown as FeedEnv,
+      createExecutionContext()
     );
     expect(response.status).toBe(500);
     expect(response.headers.get("WWW-Authenticate")).toBeNull();
@@ -653,7 +654,11 @@ describe("private feed Worker", () => {
 
   it("reports a missing FEED binding as a configuration error", async () => {
     const logger = vi.spyOn(console, "log").mockImplementation(() => {});
-    const response = await worker.fetch(request("index.json"), { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv);
+    const response = await worker.fetch(
+      request("index.json"),
+      { READ_VERIFIERS: env.READ_VERIFIERS } as FeedEnv,
+      createExecutionContext()
+    );
     expect(response.status).toBe(500);
     expect(response.headers.get("WWW-Authenticate")).toBeNull();
     expect(JSON.parse(String(logger.mock.calls[0][0])).err).toBe("config");
