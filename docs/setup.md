@@ -104,7 +104,7 @@ Before turning it on, change the engine repository (`anonymize`) so its feed che
 
 1. `push-sleet-feed.py` rejects every service-index resource whose URL contains `#` (`under_base`). `sleet gallery update` adds a `PackageDetailsUriTemplate/5.1.0` resource at `https://nuget.jamesconsulting.biz/index.html#package/{id}/{version}`. Accept exactly that resource type at exactly that URL, and keep rejecting `#` in every other resource. Without this, every dual publish and the `nuget-feed-init` index check fail once the gallery is on.
 2. `init-sleet-feed.py` runs `sleet init --set galleryenabled:false`, and Sleet's `init` fails when the feed's settings differ. Once the gallery is on, change it to `galleryenabled:true`, with the `nuget-feed-init` step name, comments and their tests, or a re-run of `nuget-feed-init` fails.
-3. Add a manual, `develop`-only workflow that runs `gallery update` or `gallery remove` through `push-sleet-feed.py`'s `sleet_runner`, as `init-sleet-feed.py` runs `init`: in the `nuget-feed` environment, with the existing R2 token secrets and `CLOUDFLARE_ACCOUNT_ID`, in the `nuget-feed-write` concurrency group. Then check with `JCFEED_READ` that `/` returns 200 with the reader credential and 401 without.
+3. Add a manual, `develop`-only workflow that runs `gallery update` or `gallery remove` through `push-sleet-feed.py`'s `sleet_runner`, as `init-sleet-feed.py` runs `init`: in the `nuget-feed` environment, with the existing R2 token secrets and `CLOUDFLARE_ACCOUNT_ID`, in the `nuget-feed-write` concurrency group. Then check with `JCFEED_READ`: after `gallery update`, `/` returns 200 with the reader credential; after `gallery remove`, `/`, `/index.html` and `/sleet.packageindex.json` return 404 with it. Either way, `/` returns 401 without a credential.
 
 To turn the gallery on, after the engine change and after Workers Builds has deployed a Worker with the gallery routes:
 
@@ -116,7 +116,7 @@ To turn the gallery off, run `gallery remove` the same way (`dotnet sleet galler
 Notes for readers and the owner:
 
 - The page signs in with the browser's own Basic sign-in dialog. The browser keeps the credential until it is closed and sends it with the page's requests to this host; the page holds no credential and has no sign-out button. On a shared machine, use a private window and close it afterwards.
-- The page shows nothing a NuGet client with the same credential cannot already read. `sleet.packageindex.json` lists the same package IDs and versions as `search/query`.
+- The page shows nothing a NuGet client with the same credential cannot already read. `sleet.packageindex.json` lists the same package IDs and versions as `search/query`, plus a `symbols` list, which is empty while the feed has no symbol packages.
 - Readme images from other sites load without a referrer. Images from hosts outside nuget.org's image allowlist wait until the reader selects **Show images**.
 - Sleet 8.1.0's page does not fully meet WCAG 2.2 AA. A readme task-list checkbox has no label (1.3.1, critical, only when a readme has a task list); focus is lost when the view changes (2.4.3); the filter's result count is not announced (4.1.3); dependency tables have no headers (1.3.1). These need fixing in Sleet; this repository serves the page unchanged.
 
