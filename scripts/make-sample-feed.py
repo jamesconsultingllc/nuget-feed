@@ -24,7 +24,7 @@ PRODUCTION_HOST = "nuget.jamesconsulting.biz"
 DEFAULT_BASE_URI = "https://develop.nuget-preview.jamesconsulting.biz/"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 
-# A 1 x 1 transparent PNG, so the gallery has an icon to show.
+# A 1 x 1 half-transparent green PNG, so the gallery has an icon to show.
 ICON = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
