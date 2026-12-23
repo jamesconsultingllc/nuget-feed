@@ -42,6 +42,9 @@ export function styleGalleryPage(html: string): string | null {
   const meta = policies[0];
   const metaEnd = meta.index + meta[0].length;
   if (metaEnd > headEnd) return null;
+  // Browsers decode character references before splitting the policy on ";", so a policy that has one
+  // is left alone rather than split differently from the browser.
+  if (meta[1].includes("&")) return null;
 
   const directives = meta[1].split(";");
   if (directives.some((directive) => /^\s*style-src-(?:elem|attr)\s/i.test(directive))) return null;
