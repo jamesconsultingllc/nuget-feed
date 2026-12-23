@@ -144,6 +144,9 @@ def sleet_commands(config: Path, packages: Path) -> list[list[str]]:
 
 
 def build_feed(out: Path, base_uri: str, run=subprocess.run) -> Path:
+    # Sleet runs with cwd=ROOT, so every path it is given must already be absolute.
+    if not out.is_absolute():
+        raise ValueError("the output folder must be an absolute path")
     packages = out / "packages"
     feed = out / "feed"
     write_packages(packages)
@@ -163,7 +166,7 @@ def build_feed(out: Path, base_uri: str, run=subprocess.run) -> Path:
 
 
 def empty_output(value: str) -> Path:
-    path = Path(value)
+    path = Path(value).resolve()
     if path.exists() and (not path.is_dir() or any(path.iterdir())):
         raise ValueError("--out must be a new or empty folder")
     return path

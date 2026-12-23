@@ -1184,6 +1184,41 @@ class SampleFeedTests(unittest.TestCase):
         for command in commands[1:]:
             self.assertEqual(command[command.index("--source") + 1], "sample")
 
+    def test_a_relative_out_works_from_outside_the_repository(self):
+        commands = []
+        build_feed = sample.build_feed
+
+        def run(command, cwd, check):
+            commands.append((command, cwd))
+            if command[5:6] == ["init"]:
+                config = json.loads(Path(command[command.index("--config") + 1]).read_text(encoding="utf-8"))
+                Path(config["sources"][0]["path"], "index.html").write_text("<!DOCTYPE html>", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as caller:
+            previous = os.getcwd()
+            os.chdir(caller)
+            try:
+                with patch.object(sample, "build_feed", lambda out, base_uri: build_feed(out, base_uri, run=run)), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(sample.main(["--out", os.path.join("nested", "out")]), 0)
+            finally:
+                os.chdir(previous)
+            expected = Path(caller).resolve() / "nested" / "out"
+            push = next(command for command, _ in commands if command[5:6] == ["push"])
+            self.assertTrue(all(cwd == sample.ROOT for _, cwd in commands[1:]))
+            pushed = Path(push[6])
+            self.assertTrue(pushed.is_absolute(), pushed)
+            self.assertEqual(pushed, expected / "packages")
+            self.assertEqual(len(list(pushed.glob("*.nupkg"))), len(sample.SAMPLES))
+            self.assertTrue((expected / "feed" / "index.html").is_file())
+
+    def test_build_feed_refuses_a_relative_folder(self):
+        with self.assertRaisesRegex(ValueError, "absolute"):
+            sample.build_feed(Path("relative-out"), sample.DEFAULT_BASE_URI,
+                              run=lambda command, cwd, check: self.fail("nothing may run"))
+        self.assertFalse(Path("relative-out").exists())
+
     def test_fails_when_sleet_fails_or_writes_no_gallery(self):
         with tempfile.TemporaryDirectory() as out:
             with self.assertRaisesRegex(RuntimeError, "exit code 3"):
