@@ -210,11 +210,11 @@ Sign-in for previews: protect them with Cloudflare Access, using the Worker's **
 Owner steps:
 
 1. **Create the preview bucket and its token.** In R2, create the private bucket `nuget-feed-preview` with public access and `r2.dev` off. Create an Account API token with **Object Read & Write** on that bucket only, with a short expiry. Never use the production bucket's token for it.
-2. **Build the sample feed locally**, with no upload: `python3 scripts/make-sample-feed.py --out <new-empty-folder>`. The folder may be relative to where you run the command. It writes five made-up package versions of three packages to `<folder>/packages`, then builds `<folder>/feed` with the pinned Sleet 8.1.0, gallery on, and validates it. It refuses the production host.
+2. **Build the sample feed locally**, with no upload: `python3 scripts/make-sample-feed.py --out <new-empty-folder>`. The folder may be relative to where you run the command. It writes five made-up package versions of three packages to `<folder>/packages`, then builds `<folder>/feed` with the pinned Sleet 8.1.0, gallery on, and validates it. It restores Sleet from nuget.org only, through `eng/nuget.tools.config`, so the production feed and the reader credential in your own NuGet settings are never contacted. It refuses the production host, and any `--base-uri` host that is not plain letters, digits and hyphens.
 3. **Upload the sample packages to the preview bucket** with `eng/sleet.preview.json`, never `eng/sleet.json`. Put the preview token in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and the account ID in `CLOUDFLARE_ACCOUNT_ID`, in the process environment only, then run these from the repository root, with `<folder>` as a full path or relative to the repository root:
 
    ```sh
-   dotnet tool restore
+   dotnet tool restore --configfile eng/nuget.tools.config
    dotnet sleet init --config eng/sleet.preview.json --source preview --set galleryenabled:true
    dotnet sleet push <folder>/packages --config eng/sleet.preview.json --source preview
    dotnet sleet validate --config eng/sleet.preview.json --source preview

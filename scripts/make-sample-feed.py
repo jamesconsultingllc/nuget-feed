@@ -11,6 +11,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,9 +21,12 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
+# Restores the pinned Sleet from nuget.org only, never from a feed in the machine's own NuGet settings.
+TOOLS_CONFIG = ROOT / "eng" / "nuget.tools.config"
 PRODUCTION_HOST = "nuget.jamesconsulting.biz"
 DEFAULT_BASE_URI = "https://develop.nuget-preview.jamesconsulting.biz/"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 # A 1 x 1 half-transparent green PNG, so the gallery has an icon to show.
 ICON = base64.b64decode(
@@ -60,6 +64,9 @@ def preview_base_uri(value: str) -> str:
     if (url.scheme != "https" or not host or url.username or url.password or url.port
             or url.query or url.fragment or url.path not in ("", "/")):
         raise ValueError("--base-uri must be an HTTPS origin, such as " + DEFAULT_BASE_URI)
+    # Only plain names, so a trailing dot, an escape or a look-alike letter cannot pass for another host.
+    if not all(HOST_LABEL.fullmatch(label) for label in host.split(".")):
+        raise ValueError("--base-uri must name its host in plain letters, digits and hyphens")
     if host == PRODUCTION_HOST or host.endswith("." + PRODUCTION_HOST):
         raise ValueError("--base-uri must not be the production feed")
     return f"https://{host}/"
@@ -136,7 +143,7 @@ def sleet_commands(config: Path, packages: Path) -> list[list[str]]:
     sleet = ["dotnet", "tool", "run", "sleet", "--"]
     source = ["--config", str(config), "--source", "sample"]
     return [
-        ["dotnet", "tool", "restore"],
+        ["dotnet", "tool", "restore", "--configfile", str(TOOLS_CONFIG)],
         sleet + ["init", *source, "--set", "galleryenabled:true"],
         sleet + ["push", str(packages), *source],
         sleet + ["validate", *source],

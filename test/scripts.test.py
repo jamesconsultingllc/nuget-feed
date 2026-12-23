@@ -13,6 +13,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.parse
+import xml.etree.ElementTree as ElementTree
 import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -1119,6 +1120,13 @@ class SampleFeedTests(unittest.TestCase):
             "https://user:secret@develop.nuget-preview.jamesconsulting.biz/",
             "https://develop.nuget-preview.jamesconsulting.biz:8443/",
             "https://develop.nuget-preview.jamesconsulting.biz/?x=1",
+            "https://nuget.jamesconsulting.biz./",
+            "https://NUGET.jamesconsulting.biz./",
+            "https://preview.nuget.jamesconsulting.biz./",
+            "https://nuget.jamesconsulting.biz%2e/",
+            "https://nuget.jamesconsulting.biz%2E/",
+            "https://\uff4euget.jamesconsulting.biz/",
+            "https://develop..nuget-preview.jamesconsulting.biz/",
         ]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 sample.preview_base_uri(value)
@@ -1178,11 +1186,18 @@ class SampleFeedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             feed = sample.build_feed(Path(out), sample.DEFAULT_BASE_URI, run=run)
             self.assertEqual(feed, Path(out) / "feed")
-        self.assertEqual([command[:4] for command in commands[:1]], [["dotnet", "tool", "restore"]])
+        self.assertEqual(commands[0], ["dotnet", "tool", "restore", "--configfile",
+                                       str(sample.ROOT / "eng" / "nuget.tools.config")])
         self.assertEqual([command[5] for command in commands[1:]], ["init", "push", "validate"])
         self.assertIn("galleryenabled:true", commands[1])
         for command in commands[1:]:
             self.assertEqual(command[command.index("--source") + 1], "sample")
+
+    def test_restores_tools_from_nuget_org_only(self):
+        config = sample.ROOT / "eng" / "nuget.tools.config"
+        sources = ElementTree.parse(config).getroot().find("packageSources")
+        self.assertEqual([child.tag for child in sources], ["clear", "add"])
+        self.assertEqual(sources[1].attrib["value"], "https://api.nuget.org/v3/index.json")
 
     def test_a_relative_out_works_from_outside_the_repository(self):
         commands = []
