@@ -1,10 +1,12 @@
 import { accessSettings, hasAccessSignIn, verifyAccess } from "./access";
 import type { AccessOutcome, AccessSettings } from "./access";
 import { authenticate } from "./auth";
+import { readGalleryPage } from "./gallery";
+import type { GalleryPage } from "./gallery";
 import { logRequest, deniedClass } from "./log";
 import { evaluatePreconditions } from "./preconditions";
 import { galleryPage, isGalleryPage, normalizeRoute } from "./routes";
-import { errorResponse, notModifiedResponse, objectResponse } from "./respond";
+import { bytesResponse, errorResponse, notModifiedResponse, objectResponse } from "./respond";
 import type { FeedEnv, RequestClass, SignIn } from "./types";
 
 interface Served {
@@ -20,22 +22,38 @@ function hasBody(result: R2Object | R2ObjectBody): result is R2ObjectBody {
 async function serve(request: Request, env: FeedEnv, pathname: string): Promise<Served> {
   const route = normalizeRoute(pathname);
   if (route === null) return { response: errorResponse(404, "not found"), requestClass: "denied" };
+  const method = request.method as "GET" | "HEAD";
+  const unavailable = (): Served => ({
+    response: errorResponse(503, "service unavailable", { retry: true }),
+    requestClass: route.requestClass,
+    err: "r2"
+  });
 
+  // The gallery page is read even for HEAD, because styling it changes its length and ETag.
+  const isPage = route.key === galleryPage;
   let result: R2Object | R2ObjectBody | null;
+  let page: GalleryPage | null = null;
   try {
     if (route.requiresGalleryPage && (await env.FEED.head(galleryPage)) === null) {
       result = null;
     } else {
-      result = request.method === "HEAD"
+      result = method === "HEAD" && !isPage
         ? await env.FEED.head(route.key)
         : await env.FEED.get(route.key);
     }
+    if (isPage && result !== null && hasBody(result)) page = await readGalleryPage(result);
   } catch {
-    return {
-      response: errorResponse(503, "service unavailable", { retry: true }),
-      requestClass: route.requestClass,
-      err: "r2"
-    };
+    return unavailable();
+  }
+
+  if (page !== null && result !== null) {
+    const condition = evaluatePreconditions(request, page.styled ? { httpEtag: page.etag } : result);
+    const response = condition === 412
+      ? errorResponse(412, "precondition failed")
+      : condition === 304
+        ? notModifiedResponse(route.key, page.etag)
+        : bytesResponse(route.key, page.body, page.etag, method);
+    return { response, requestClass: route.requestClass };
   }
 
   const condition = result === null ? null : evaluatePreconditions(request, result);
@@ -49,7 +67,8 @@ async function serve(request: Request, env: FeedEnv, pathname: string): Promise<
   } else if (result === null) {
     response = errorResponse(404, "not found");
   } else {
-    response = objectResponse(route.key, result, request.method as "GET" | "HEAD");
+    response = objectResponse(route.key, result, method);
+    if (method === "HEAD" && hasBody(result)) await result.body.cancel();
   }
   return { response, requestClass: route.requestClass };
 }

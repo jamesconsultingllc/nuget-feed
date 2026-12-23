@@ -56,6 +56,20 @@ export function objectResponse(
   });
 }
 
+// For a body the Worker has already read, such as the styled gallery page.
+export function bytesResponse(key: string, body: Uint8Array<ArrayBuffer>, etag: string, method: "GET" | "HEAD"): Response {
+  return new Response(method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      ...securityHeaders(key),
+      "Content-Type": contentTypeFor(key, undefined),
+      "Cache-Control": cacheControlFor(),
+      "Content-Length": String(body.byteLength),
+      ETag: etag
+    }
+  });
+}
+
 export function notModifiedResponse(key: string, etag: string): Response {
   return new Response(null, {
     status: 304,
