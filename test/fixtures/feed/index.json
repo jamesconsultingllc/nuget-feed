@@ -4,6 +4,7 @@
     { "@id": "https://nuget.jamesconsulting.biz/registration/", "@type": "RegistrationsBaseUrl/3.6.0" },
     { "@id": "https://nuget.jamesconsulting.biz/flatcontainer/", "@type": "PackageBaseAddress/3.0.0" },
     { "@id": "https://nuget.jamesconsulting.biz/search/query", "@type": "SearchQueryService/3.5.0" },
-    { "@id": "https://nuget.jamesconsulting.biz/autocomplete/query", "@type": "AutocompleteQueryService/3.5.0" }
+    { "@id": "https://nuget.jamesconsulting.biz/autocomplete/query", "@type": "AutocompleteQueryService/3.5.0" },
+    { "@id": "https://nuget.jamesconsulting.biz/index.html#package/{id}/{version}", "@type": "PackageDetailsUriTemplate/5.1.0" }
   ]
 }

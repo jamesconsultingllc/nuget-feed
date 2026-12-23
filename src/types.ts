@@ -1,6 +1,8 @@
 export interface FeedEnv {
   FEED: R2Bucket;
   READ_VERIFIERS: string;
+  ACCESS_TEAM_DOMAIN?: string;
+  ACCESS_AUD?: string;
 }
 
 declare global {
@@ -8,6 +10,8 @@ declare global {
     interface Env {
       FEED: R2Bucket;
       READ_VERIFIERS: string;
+      ACCESS_TEAM_DOMAIN?: string;
+      ACCESS_AUD?: string;
     }
   }
 }
@@ -18,12 +22,16 @@ export type RequestClass =
   | "flat"
   | "nupkg"
   | "search"
+  | "gallery"
   | "denied"
   | "other";
+
+export type SignIn = "basic" | "access" | "none";
 
 export interface RequestLog {
   ray: string;
   reader: string;
+  auth: SignIn;
   method: string;
   class: RequestClass;
   status: number;
@@ -39,4 +47,5 @@ export interface AuthResult {
 export interface RouteResult {
   key: string;
   requestClass: RequestClass;
+  requiresGalleryPage?: boolean;
 }
