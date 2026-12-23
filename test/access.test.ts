@@ -412,6 +412,203 @@ describe("Cloudflare Access sign-in", () => {
       expect((await call(withCookie("index.json", await token(next)))).status).toBe(200);
       expect(certFetches()).toBe(3);
     });
+
+    describe("concurrent requests", () => {
+      const pending = Symbol("pending");
+
+      function delay(ms: number): Promise<void> {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      }
+
+      async function settled<T>(promise: Promise<T>, ms = 150): Promise<T | typeof pending> {
+        return Promise.race([promise, delay(ms).then((): typeof pending => pending)]);
+      }
+
+      function heldKeys(): { release: () => void; fail: () => void } {
+        let release = (): void => undefined;
+        let fail = (): void => undefined;
+        const held = new Promise<Response>((resolve, reject) => {
+          release = () => resolve(Response.json({ keys: [current.jwk, next.jwk] }));
+          fail = () => reject(new TypeError("network down"));
+        });
+        fetchMock.mockImplementation(() => held);
+        return { release, fail };
+      }
+
+      async function statuses(requests: Promise<Response>[]): Promise<number[]> {
+        return (await Promise.all(requests)).map((response) => response.status);
+      }
+
+      it("fetches the keys once for concurrent requests on a cold cache", async () => {
+        fetchMock.mockImplementation(async () => {
+          await delay(50);
+          return Response.json({ keys: [current.jwk] });
+        });
+        const tokens = await Promise.all(Array.from({ length: 6 }, () => token(current)));
+        expect(await statuses(tokens.map((value) => call(withCookie("index.json", value))))).toEqual(Array(6).fill(200));
+        expect(certFetches()).toBe(1);
+      });
+
+      it("makes one fetch for concurrent requests while the key endpoint is down", async () => {
+        fetchMock.mockImplementation(async () => {
+          await delay(50);
+          throw new TypeError("network down");
+        });
+        const tokens = await Promise.all(Array.from({ length: 6 }, () => token(current)));
+        expect(await statuses(tokens.map((value) => call(withCookie("index.json", value))))).toEqual(Array(6).fill(503));
+        expect(await statuses(tokens.map((value) => call(withCookie("index.json", value))))).toEqual(Array(6).fill(503));
+        expect(certFetches()).toBe(1);
+      });
+
+      it("keeps using the cached keys while one request refreshes them", async () => {
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        const keys = heldKeys();
+        clock.mockReturnValue(start + 10 * 60_000 + 1_000);
+        const refreshing = call(withCookie("index.json", await token(current)));
+        const other = await settled(call(withCookie("index.json", await token(current))));
+        expect(other === pending ? "waited" : other.status).toBe(200);
+        expect(certFetches()).toBe(2);
+
+        keys.release();
+        expect((await refreshing).status).toBe(200);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("waits for the refresh instead of using keys that are too old", async () => {
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        const keys = heldKeys();
+        clock.mockReturnValue(start + 11 * 60_000);
+        const refreshing = call(withCookie("index.json", await token(current)));
+        const waiting = call(withCookie("index.json", await token(current)));
+        expect(await settled(waiting)).toBe(pending);
+
+        keys.release();
+        expect(await statuses([refreshing, waiting])).toEqual([200, 200]);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("refuses the requests that waited when the refresh fails", async () => {
+        const keys = heldKeys();
+        const first = call(withCookie("index.json", await token(current)));
+        const waiting = call(withCookie("index.json", await token(current)));
+        expect(await settled(waiting)).toBe(pending);
+
+        keys.fail();
+        expect(await statuses([first, waiting])).toEqual([503, 503]);
+        expect(certFetches()).toBe(1);
+      });
+
+      it("lets another request fetch when the one refreshing never finishes", async () => {
+        heldKeys();
+        const clock = vi.spyOn(Date, "now");
+        let time = Date.now();
+        clock.mockImplementation(() => time);
+        void call(withCookie("index.json", await token(current)));
+        await delay(10);
+        expect(certFetches()).toBe(1);
+
+        serveKeys(current);
+        time += 7_000;
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("waits out a refresh that never finishes, then fetches itself", async () => {
+        heldKeys();
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        let calls = 0;
+        clock.mockImplementation(() => start + 100 * calls++);
+        void call(withCookie("index.json", await token(current)));
+        await delay(10);
+        expect(certFetches()).toBe(1);
+        serveKeys(current);
+        const waited = await settled(call(withCookie("index.json", await token(current))), 5_000);
+        expect(waited === pending ? "hung" : waited.status).toBe(200);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("stops waiting after the lease even if the clock never moves", async () => {
+        heldKeys();
+        vi.spyOn(Date, "now").mockReturnValue(Date.now());
+        void call(withCookie("index.json", await token(current)));
+        await delay(10);
+        const response = await call(withCookie("index.json", await token(current)));
+        expect(response.status).toBe(503);
+        expect(lastLog()).toMatchObject({ auth: "none", status: 503, err: "access-keys" });
+        expect(certFetches()).toBe(1);
+      }, 15_000);
+
+      it("refetches once for concurrent tokens with a new key id", async () => {
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        fetchMock.mockImplementation(async () => {
+          await delay(50);
+          return Response.json({ keys: [next.jwk, current.jwk] });
+        });
+        clock.mockReturnValue(start + 31_000);
+        const tokens = await Promise.all(Array.from({ length: 6 }, () => token(next)));
+        expect(await statuses(tokens.map((value) => call(withCookie("index.json", value))))).toEqual(Array(6).fill(200));
+        expect(certFetches()).toBe(2);
+      });
+
+      it("keeps the newer keys when a refresh that lapsed finishes late", async () => {
+        const releases: Array<(keys: SigningKey[]) => void> = [];
+        fetchMock.mockImplementation(() => new Promise<Response>((resolve) => {
+          releases.push((keys) => resolve(Response.json({ keys: keys.map((key) => key.jwk) })));
+        }));
+        const clock = vi.spyOn(Date, "now");
+        let time = Date.now();
+        clock.mockImplementation(() => time);
+        const late = call(withCookie("index.json", await token(current)));
+        await delay(10);
+        time += 7_000;
+        const takeover = call(withCookie("index.json", await token(current)));
+        await delay(10);
+        expect(certFetches()).toBe(2);
+
+        releases[1]([next, current]);
+        expect((await takeover).status).toBe(200);
+        releases[0]([current]);
+        expect((await late).status).toBe(200);
+        expect((await call(withCookie("index.json", await token(next)))).status).toBe(200);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("refuses a new key id with 503 when its refetch fails, and keeps the cached keys", async () => {
+        const clock = vi.spyOn(Date, "now");
+        const start = Date.now();
+        clock.mockReturnValue(start);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+
+        fetchMock.mockRejectedValue(new TypeError("network down"));
+        clock.mockReturnValue(start + 31_000);
+        expect((await call(withCookie("index.json", await token(next)))).status).toBe(503);
+        expect((await call(withCookie("index.json", await token(current)))).status).toBe(200);
+        expect(certFetches()).toBe(2);
+      });
+
+      it("never makes Basic wait on a key fetch in progress", async () => {
+        const keys = heldKeys();
+        const waiting = call(withCookie("index.json", await token(current)));
+        const response = await settled(call(withCookie("index.json", await token(current), { Authorization: basic() })));
+        expect(response === pending ? "waited" : response.status).toBe(200);
+        expect(certFetches()).toBe(1);
+        keys.release();
+        expect((await waiting).status).toBe(200);
+      });
+    });
   });
 
   describe("settings and Basic together", () => {
