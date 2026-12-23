@@ -1,5 +1,13 @@
 import type { RequestClass, RouteResult } from "./types";
 
+export const galleryPage = "index.html";
+
+// Sleet's package gallery is a single page at the feed root. Readers sign in to it like any other path.
+const galleryRoutes = new Map<string, RouteResult>([
+  ["/", { key: galleryPage, requestClass: "gallery" }],
+  ["/index.html", { key: galleryPage, requestClass: "gallery" }]
+]);
+
 const resourcePath = new RegExp(
   "^/(?:index\\.json|search/query|autocomplete/query|registration/[a-z0-9_][a-z0-9._-]*/index\\.json|registration/[a-z0-9_][a-z0-9._-]*/(?:[^/]+/)*[^/]+\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/index\\.json|flatcontainer/[a-z0-9_][a-z0-9._-]*/[a-z0-9][a-z0-9.-]*/(?:[a-z0-9_][a-z0-9._-]*\\.(?:nupkg|nuspec)|icon|readme))$"
 );
@@ -15,6 +23,9 @@ function classify(key: string): RequestClass {
 }
 
 export function normalizeRoute(pathname: string): RouteResult | null {
+  const gallery = galleryRoutes.get(pathname);
+  if (gallery !== undefined) return { ...gallery };
+
   if (
     /%2f|%5c|%2e/i.test(pathname) ||
     pathname.includes("\\") ||
@@ -33,6 +44,7 @@ export function normalizeRoute(pathname: string): RouteResult | null {
 }
 
 export function contentTypeFor(key: string, r2ContentType: string | undefined): string {
+  if (key === galleryPage) return "text/html; charset=utf-8";
   if (key.endsWith(".json") || key === "search/query" || key === "autocomplete/query") {
     return "application/json; charset=utf-8";
   }
@@ -42,4 +54,10 @@ export function contentTypeFor(key: string, r2ContentType: string | undefined): 
 
 export function cacheControlFor(): string {
   return "private, no-store";
+}
+
+// Adds to the gallery's own meta policy, which cannot set frame-ancestors. Any other feed file,
+// such as a nuspec that R2 labels application/xml, may not run script if opened directly.
+export function contentSecurityPolicyFor(key?: string): string {
+  return key === galleryPage ? "frame-ancestors 'none'" : "default-src 'none'; frame-ancestors 'none'";
 }

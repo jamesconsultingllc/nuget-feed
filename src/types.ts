@@ -18,6 +18,7 @@ export type RequestClass =
   | "flat"
   | "nupkg"
   | "search"
+  | "gallery"
   | "denied"
   | "other";
 
