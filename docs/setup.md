@@ -161,6 +161,8 @@ To turn Access sign-in off, delete both Worker secrets first, then delete the Ac
 
 ## Previews
 
+Previews are not turned on, and none are planned for this feed: it is an internal tool with one Worker. The steps below stay for reference.
+
 The owner's rule of 2026-12-23: internal tools have one Worker with Cloudflare Previews turned on, so the owner can see a change before production. Previews are publicly reachable and this repository is public, so a preview must never reach the real feed or its credentials. Cloudflare Previews have their own variables, secrets and bindings; Version URLs do not, and stay off ([Version URLs](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/)).
 
 What `cloudflare.config.ts` sets:
@@ -238,4 +240,4 @@ To turn previews off, clear **Enable Preview Builds**, then delete each preview 
 - [ ] `scripts/verify-feed.py` is not implemented; hash verification through the Worker is required before cutover.
 - [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability. Its `PackageDetailsUriTemplate/5.1.0` resource has the URL shape that `sleet gallery update` wrote to a local Sleet 8.1.0 test feed.
 - [ ] `RUNBOOK.md` is not implemented; token rotation, reader management, lock recovery, restore probing and backup recovery still need an operational runbook.
-- [ ] Cloudflare Previews are tested only locally; confirm that a preview reaches only `nuget-feed-preview` with the checks in [Previews](#previews). On the live site, confirm with the `update` and "either way" checks in [Package gallery](#package-gallery) that the public path overrides match nested paths and query strings, and that the page's requests to `registration/...` and `flatcontainer/...` return 200 with the `CF_Authorization` cookie.
+- [ ] On the live site, confirm with the `update` and "either way" checks in [Package gallery](#package-gallery) that the public path overrides match nested paths and query strings, and that the page's requests to `registration/...` and `flatcontainer/...` return 200 with the `CF_Authorization` cookie.
