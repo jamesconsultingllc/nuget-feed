@@ -1,6 +1,6 @@
 # Owner and coordinator checklist
 
-This is a checklist only. No infrastructure, account, repository, secret, deployment, feed migration, or consumer configuration action has been performed.
+This is a checklist only.
 
 ## Configuration values and open owner decisions
 
@@ -8,8 +8,8 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 
 | Design question | Implemented default/config value | Owner action |
 |---|---|---|
-| Feed hostname and zone (Q4) | `nuget.jamesconsulting.biz` in the James Consulting LLC Cloudflare account | Deploy the custom domain only after provisioning is approved; the NuGet source is `https://nuget.jamesconsulting.biz/index.json`. |
-| Bucket name (O1) | `nuget-feed` (lowercase, no dots) | Confirm or replace before creating the bucket. |
+| Feed hostname and zone (Q4) | `nuget.jamesconsulting.biz` in the James Consulting LLC Cloudflare account | The NuGet source is `https://nuget.jamesconsulting.biz/index.json`. |
+| Bucket name (O1) | `nuget-feed` (lowercase, no dots) | In use; `cloudflare.config.ts` and `eng/sleet.json` name it. |
 | R2 account ID | `eng/sleet.json` uses Sleet's `$CLOUDFLARE_ACCOUNT_ID$` token | Provide `CLOUDFLARE_ACCOUNT_ID` to Sleet and, if needed, as a Workers Builds variable. Do not commit the account ID. |
 | Desktop pin source (Q3) | No default; `--pin` must be read from the current engine mirror | Decide whether to add a cross-repository CI equality check or retain manual sync. The planner fails closed if the pin is missing or absent on the feed. |
 | Facets (Q2) | Stays on Azure Artifacts in phase 1 | Revisit only if its separate publisher can be safely moved. |
@@ -19,11 +19,11 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 | BaGetter rollback window (Q8) | 14 days | Confirm before retirement. |
 | macOS credential storage (Q9) | User-level NuGet config with mode `0600` | Follow the macOS steps below on each machine. |
 | Release retention question (Q1) | Keep newest stable release and Desktop pin within five coordinated versions | Read the pin from the current engine mirror for every prune. |
-| Package gallery | Off: the feed was initialized with `galleryenabled:false`. The Worker serves Sleet's page to signed-in readers only once the feed has `index.html` | Decide whether to turn it on; first make the engine changes in [Package gallery](#package-gallery). |
-| Gallery sign-in | Basic only. Cloudflare Access sign-in is off while the Worker secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are both unset | To let people use the gallery with Cloudflare Access, follow [Gallery sign-in with Cloudflare Access](#gallery-sign-in-with-cloudflare-access). NuGet clients keep Basic. |
-| Previews | Prepared in `cloudflare.config.ts` with their own host, bucket and sign-in. Nothing happens until the owner switches Workers Builds to Worker Previews | Follow [Previews](#previews). A preview must never use the production bucket or its secrets. |
+| Package gallery | On, at `https://nuget.jamesconsulting.biz/`. The Worker serves Sleet's page to signed-in readers while the feed has `index.html` | Update it or take it off only with the engine repository's `nuget-feed-gallery` workflow; see [Package gallery](#package-gallery). |
+| Gallery sign-in | Cloudflare Access for people in a browser, on because the Worker secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set. NuGet clients keep Basic | To turn Access off, see [Gallery sign-in with Cloudflare Access](#gallery-sign-in-with-cloudflare-access). |
+| Previews | Off, and not planned. `cloudflare.config.ts` still has a prepared preview setup with its own host, bucket and sign-in | Keep **Enable Preview Builds** unchecked. [Previews](#previews) is for reference only. |
 
-Bucket provisioning and the remaining owner-only actions still require approval.
+The remaining owner-only actions still require approval.
 
 ## Plan assessment
 
@@ -40,12 +40,12 @@ The Worker uses streaming R2 reads, no KV, and relies on the Free Workers defaul
 Owner-only dashboard setup in the James Consulting LLC Cloudflare account:
 
 1. In **Workers & Pages**, select the Worker named **`nuget-feed`**. Under **Settings > Builds**, choose **Connect**, connect GitHub, and select `jamesconsultingllc/nuget-feed`. The dashboard Worker name must exactly match `worker.name` in `cloudflare.config.ts`.
-2. In **Settings > Build > Branch control**, set the production branch to **`main`**. Keep **Enable Preview Builds** unchecked until every step in [Previews](#previews) before it is done; that section turns it on. Only `main` may trigger a production deploy.
+2. In **Settings > Build > Branch control**, set the production branch to **`main`**. Keep **Enable Preview Builds** unchecked; previews are not planned for this feed. Only `main` may trigger a production deploy.
 3. In **Settings > Build**, set the root directory to the repository root (`/`), **Build command** to `npm ci --ignore-scripts`, and **Deploy command** to `npx cf deploy`. Under **Build variables and secrets**, set `SKIP_DEPENDENCY_INSTALL=1` so the explicit install is the only dependency install, and set `NODE_VERSION=24`. If account selection requires it, set `CLOUDFLARE_ACCOUNT_ID` to the James Consulting LLC account ID there, never in the repository.
 4. Confirm the production custom domain is **`nuget.jamesconsulting.biz`**, the `FEED` binding targets the owner's private R2 bucket, and `workers.dev` and Version URLs remain disabled. The production deploy also registers `nuget-preview.jamesconsulting.biz` for Previews only; production traffic never uses it. Set the runtime **secret** `READ_VERIFIERS` under **Settings > Variables and Secrets** to the JSON of credential hashes. Do not commit it, put it in GitHub, or set it as a build variable. Verify the secret remains configured after deployment.
 5. Workers Builds uses a build API token configured in Cloudflare, not a GitHub secret. Cloudflare can generate a user token automatically; review its permissions and restrict them to those needed for this Worker and its bindings. The separate R2 Account API token for Sleet in the private `anonymize` engine CI is scoped to **Object Read & Write** on this one bucket; it is not the Worker deployment token.
 
-Preview URLs are publicly reachable, and a preview build runs a branch's code. The owner's rule of 2026-12-23 turns Cloudflare Previews on for this Worker, so a change can be seen before production, but a preview must never reach the real feed or its credentials. The older preview model uses production settings, so turn preview builds on only after the one-time switch to Worker Previews and the other steps in [Previews](#previews). `previewUrls: false` in the Worker config turns off Version URLs, which run against production bindings; it does not control Previews.
+Preview URLs are publicly reachable, and a preview build runs a branch's code. The owner decided on 2026-12-23 that this feed does not need previews. If that ever changes, a preview must never reach the real feed or its credentials. The older preview model uses production settings, so preview builds could be turned on only after the one-time switch to Worker Previews and the other steps in [Previews](#previews). `previewUrls: false` in the Worker config turns off Version URLs, which run against production bindings; it does not control Previews.
 
 The repository pins `cf` and its Vite build tool. The `build` script is `cf build`; `npx cf deploy` builds before deployment and does not invoke that npm script. The dashboard's install command therefore prepares dependencies without an extra build. See Cloudflare's [Workers Builds settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), [branch control](https://developers.cloudflare.com/workers/ci-cd/builds/build-branches/), and [CLI build/deploy behavior](https://developers.cloudflare.com/cf/projects/). These steps do not run automatically from GitHub Actions, and no Cloudflare deploy token is needed in GitHub.
 
@@ -100,24 +100,19 @@ Before any destructive prune, the coordinator must integrate this repository's p
 
 ## Package gallery
 
-The feed was initialized with the gallery off (O8). The Worker serves Sleet's gallery page at `/` and `/index.html` to signed-in readers once the feed has one, and answers 404 until then. `sleet.packageindex.json`, which the page reads to list packages, is served only while the feed has `index.html`. Turning the gallery on or off changes only files on the feed; the Worker reads R2 on every request, so neither needs a Worker change or redeploy.
+The package page is on, at `https://nuget.jamesconsulting.biz/`. It is Sleet's gallery, a single `index.html` at the feed root. The Worker serves it at `/` and `/index.html` to signed-in readers. It serves `sleet.packageindex.json`, which the page reads to list packages, only while the feed has `index.html`. Without `index.html`, those three paths return 404 to signed-in readers. The Worker reads R2 on every request, so updating the page or taking it off needs no Worker change or redeploy.
 
-Before turning it on, change the engine repository (`anonymize`) so its feed checks accept the gallery:
+To update the page or take it off, run the engine repository's (`anonymize`) manual `nuget-feed-gallery` workflow on `develop`, with the action `update` or `remove`. Use nothing else to turn the page on, update it or take it off. The workflow is described in that repository's `docs/sdk-versioning.md`. `update` writes `index.html`, adds the `PackageDetailsUriTemplate/5.1.0` resource to `index.json` and sets `galleryenabled:true`. `remove` deletes `index.html`, removes that resource and sets `galleryenabled:false`, so later pushes do not add the page back. Neither changes a package.
 
-1. `push-sleet-feed.py` rejects every service-index resource whose URL contains `#` (`under_base`). `sleet gallery update` adds a `PackageDetailsUriTemplate/5.1.0` resource at `https://nuget.jamesconsulting.biz/index.html#package/{id}/{version}`. Accept exactly that resource type at exactly that URL, and keep rejecting `#` in every other resource. Without this, every dual publish and the `nuget-feed-init` index check fail once the gallery is on.
-2. `init-sleet-feed.py` runs `sleet init --set galleryenabled:false`, and Sleet's `init` fails when the feed's settings differ. Once the gallery is on, change it to `galleryenabled:true`, with the `nuget-feed-init` step name, comments and their tests, or a re-run of `nuget-feed-init` fails.
-3. Add a manual, `develop`-only workflow that runs `gallery update` or `gallery remove` through `push-sleet-feed.py`'s `sleet_runner`, as `init-sleet-feed.py` runs `init`: in the `nuget-feed` environment, with the existing R2 token secrets and `CLOUDFLARE_ACCOUNT_ID`, in the `nuget-feed-write` concurrency group. Then check with `JCFEED_READ`: after `gallery update`, `/` returns 200 with the reader credential; after `gallery remove`, `/`, `/index.html` and `/sleet.packageindex.json` return 404 with it. Either way, `/` returns 401 without a credential.
+Check it afterwards in a private browser window:
 
-To turn the gallery on, after the engine change and after Workers Builds has deployed a Worker with the gallery routes:
-
-1. Run `gallery update` through that engine workflow. To run it locally instead, pause every other writer first, set the R2 token in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and the account ID in `CLOUDFLARE_ACCOUNT_ID`, then run `dotnet sleet gallery update --config eng/sleet.json --source feed`. It writes `index.html`, adds the `PackageDetailsUriTemplate` resource to `index.json`, sets `galleryenabled:true`, and changes no package.
-2. In a private browser window, open `https://nuget.jamesconsulting.biz/` and sign in with a reader credential. Check the package list, the filter, a package, a version and its `.nuspec`. Without a credential, every path must return 401. Signed in, `https://nuget.jamesconsulting.biz/sleet.settings.json` must return 404.
-
-To turn the gallery off, run `gallery remove` the same way (`dotnet sleet gallery remove --config eng/sleet.json --source feed`). It deletes `index.html`, removes the `PackageDetailsUriTemplate` resource from `index.json`, and sets `galleryenabled:false`, so later pushes do not add the gallery back. From the next request, the Worker returns 404 for `/`, `/index.html` and `sleet.packageindex.json`. Then put `galleryenabled:false` back in `init-sleet-feed.py`. To remove the gallery routes from the Worker too, revert the gallery change and let Workers Builds deploy it.
+- After `update`, open `https://nuget.jamesconsulting.biz/`. Access's login page appears; sign in as a named person. The page lists the packages with no Basic dialog. Check the filter, a package, a version, its readme and its `.nuspec`. In the browser's developer tools, the page's requests to `index.json`, `registration/...` and `flatcontainer/...` return 200. Signed in, `https://nuget.jamesconsulting.biz/sleet.settings.json` returns 404.
+- After `remove`, signed in, `/`, `/index.html` and `/sleet.packageindex.json` return 404.
+- Either way, without a sign-in, `/index.json`, a deep path such as `/flatcontainer/<id>/index.json`, and `/search/query?q=x` each return 401 with `WWW-Authenticate: Basic`, not a redirect to `cloudflareaccess.com`. With a reader credential (`curl -u <reader-id>` prompts for the password, so it stays out of shell history) they return 200, and a NuGet restore from a clean cache still works.
 
 Notes for readers and the owner:
 
-- The page signs in with the browser's own Basic sign-in dialog, unless the owner turns on [Cloudflare Access](#gallery-sign-in-with-cloudflare-access) for it. With Basic, the browser keeps the credential until it is closed and sends it with the page's requests to this host; the page holds no credential and has no sign-out button. On a shared machine, use a private window and close it afterwards.
+- People sign in to the page with [Cloudflare Access](#gallery-sign-in-with-cloudflare-access). The page holds no credential and has no sign-out button. On a shared machine, use a private window and close it afterwards.
 - The page shows nothing a NuGet client with the same credential cannot already read. `sleet.packageindex.json` lists the same package IDs and versions as `search/query`, plus a `symbols` list, which is empty while the feed has no symbol packages.
 - Readme images from other sites load without a referrer. Images from hosts outside nuget.org's image allowlist wait until the reader selects **Show images**.
 - Sleet 8.1.0's page does not fully meet WCAG 2.2 AA. A readme task-list checkbox has no label (1.3.1, critical, only when a readme has a task list); focus is lost when the view changes (2.4.3); the filter's result count is not announced (4.1.3); dependency tables have no headers (1.3.1). These need fixing in Sleet.
@@ -125,7 +120,7 @@ Notes for readers and the owner:
 
 ## Gallery sign-in with Cloudflare Access
 
-The Worker accepts either a reader's Basic credential or a valid [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) token. Access is for people who open the gallery in a browser. NuGet clients keep Basic, unchanged, and never see Access's login page. Access sign-in is off while the Worker secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are both unset, and the Worker then behaves exactly as before.
+The Worker accepts either a reader's Basic credential or a valid [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) token. People who open the gallery in a browser sign in with Access. NuGet clients keep Basic, unchanged, and never see Access's login page. Access sign-in is on because the Worker secrets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set; with both unset, it is off.
 
 How the Worker checks a token:
 
@@ -144,47 +139,31 @@ Which requests get the Basic challenge (`WWW-Authenticate`) with a 401:
 - On `/` and `/index.html`, a request with no valid sign-in gets 401. It carries the Basic challenge only while Access sign-in is off. With Access on, the browser shows Access's login page there instead of a Basic dialog.
 - On the NuGet paths, NuGet clients always get the challenge they need. With Access on, a request that carries an Access token or cookie, or that the browser marks `Sec-Fetch-Site: same-origin` (the gallery's own requests), gets 401 without the challenge. When a gallery session expires, the page shows its own "Unable to load" message instead of a confusing Basic prompt, and reloading the page sends the person to Access's login page. NuGet clients send neither the cookie nor that header, so this cannot change what they see.
 
-Owner steps, all in the Cloudflare dashboard:
+What the Access application and the Worker settings need, so that NuGet clients keep Basic and the page's own requests work:
 
-1. **Create the Access application.** Access matches paths by prefix, and a bare hostname covers every path, so no application can cover exactly `/` alone ([application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)). Cover the whole host and make every NuGet path public to Access, so that Access covers only `/`, `/index.html` and paths the Worker answers with 404 anyway:
-   1. Go to **Zero Trust > Access controls > Applications > Create new application > Self-hosted and private > Add public hostname**, choose the domain `nuget.jamesconsulting.biz`, and leave the path empty.
-   2. Under **Destinations > Public path overrides > Manage public paths**, add these six patterns for `nuget.jamesconsulting.biz`, select **Apply**, and save the application. A pattern has no implicit wildcard, and a matching request skips Access entirely ([public path overrides](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#make-specific-paths-public)); the Worker's own sign-in still protects it.
-      - `/index.json`
-      - `/search/query`
-      - `/autocomplete/query`
-      - `/registration/*`
-      - `/flatcontainer/*`
-      - `/sleet.packageindex.json`
+- **Paths.** The application covers the host `nuget.jamesconsulting.biz` with no path, and lists these six patterns under **Destinations > Public path overrides**. Access matches paths by prefix, so no application can cover `/` alone ([application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)). A pattern has no implicit wildcard, and a matching request skips Access entirely ([public path overrides](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#make-specific-paths-public)). The Worker's own sign-in still protects it. Access then covers only `/`, `/index.html` and paths the Worker answers with 404 anyway.
+  - `/index.json`
+  - `/search/query`
+  - `/autocomplete/query`
+  - `/registration/*`
+  - `/flatcontainer/*`
+  - `/sleet.packageindex.json`
 
-   These are the paths the Worker serves to NuGet clients and the gallery's data (`src/routes.ts`). If that allowlist changes, change this list in the same release. A simpler alternative is an application for `nuget.jamesconsulting.biz/index.html` only, with no overrides: then people must open `/index.html` to sign in, and `/` returns 401 until they have. Do not use the Worker's **Access** tab with **All traffic** for production: it would put every NuGet path behind Access and break NuGet clients.
-2. **Allow only named people.** Add one Allow policy whose **Include** rule is **Emails** listing each person by address. Do not use an email-domain or everyone rule. Access denies everyone who matches no Allow policy.
-3. **Choose a short session length**, such as 2 hours, under **Session Duration**. The Access token expires with the session, and the binding cookie below cannot protect the NuGet paths, so a stolen token works on them until it expires.
-4. **Set the cookie settings** under the application's **Advanced settings > Cookie settings** ([cookie settings](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#cookie-settings)):
-   - Leave **Cookie Path Attribute** off. When it is on, the browser sends `CF_Authorization` only under the application's path, and the gallery's requests to the NuGet paths would fail with 401.
-   - Turn **HttpOnly** on. It is off by default, and the page never needs to read the cookie.
-   - Set **SameSite** to **Lax**. It keeps the cookie off cross-site requests other than top-level navigations and still allows the sign-in redirect; Cloudflare warns that **Strict** can cause `ERR_TOO_MANY_REDIRECTS`.
-   - **Binding cookie** is optional. Cloudflare checks it only on paths Access covers, so it protects `/` and `/index.html` but not the NuGet paths.
-5. **Copy the audience tag** from the application's **Additional settings > Application Audience (AUD) Tag**. It is 64 hexadecimal characters.
-6. **Set both Worker settings together** under **Workers & Pages > nuget-feed > Settings > Variables and Secrets**, as secrets:
-   - `ACCESS_TEAM_DOMAIN`: the team domain, such as `<team>.cloudflareaccess.com`, in lowercase, with no path or trailing slash. A leading `https://` is accepted.
-   - `ACCESS_AUD`: the audience tag from step 5.
+  These are the paths the Worker serves to NuGet clients and the gallery's data (`src/routes.ts`). If that allowlist changes, change this list in the same release. Never use the Worker's **Access** tab with **All traffic** for production: it puts every NuGet path behind Access and breaks NuGet clients.
+- **People.** One Allow policy whose **Include** rule is **Emails**, listing each person by address. No email-domain or everyone rule. Access denies everyone who matches no Allow policy.
+- **Session Duration.** Short, such as 2 hours. The Access token expires with the session, and the binding cookie cannot protect the NuGet paths, so a stolen token works on them until it expires.
+- **Cookie settings** ([cookie settings](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/#cookie-settings)). **Cookie Path Attribute** off, or the browser sends `CF_Authorization` only under the application's path and the page's requests to the NuGet paths fail with 401. **HttpOnly** on. **SameSite** set to **Lax**; Cloudflare warns that **Strict** can cause `ERR_TOO_MANY_REDIRECTS`. **Binding cookie** is optional: Cloudflare checks it only on paths Access covers, so it protects `/` and `/index.html` but not the NuGet paths.
+- **Worker secrets**, under **Workers & Pages > nuget-feed > Settings > Variables and Secrets**. `ACCESS_TEAM_DOMAIN` is the team domain, such as `<team>.cloudflareaccess.com`, in lowercase, with no path or trailing slash; a leading `https://` is accepted. `ACCESS_AUD` is the application's audience tag, from **Additional settings > Application Audience (AUD) Tag**, 64 hexadecimal characters. Neither value is secret, but keeping them in the dashboard keeps them out of this public repository. Deploys leave them in place because `cloudflare.config.ts` does not declare them, and leaving them undeclared is what lets "both unset" mean "off".
 
-   Neither value is secret, but keeping them in the dashboard keeps them out of this public repository. Deploys leave them in place because `cloudflare.config.ts` does not declare them, and leaving them undeclared is what lets "both unset" mean "off".
-7. **Check it** in a private browser window. Some browsers block third-party cookies in private windows, which can break an identity provider's sign-in; if sign-in loops, allow cookies for the team domain.
-   - Open `https://nuget.jamesconsulting.biz/`. Access's login page appears; sign in as a named person. The gallery lists the packages with no Basic dialog. Check the filter, a package, a version, its readme and its `.nuspec`.
-   - In the browser's developer tools, check that the page's requests to `index.json`, `registration/...` and `flatcontainer/...` return 200. This confirms that Cloudflare forwards the `CF_Authorization` cookie on the paths outside Access, which was tested only locally.
-   - Signed in, `https://nuget.jamesconsulting.biz/sleet.settings.json` must return 404.
-   - Someone not in the policy must be refused by Access.
-   - Without a sign-in, `/index.json`, a deep path such as `/flatcontainer/<id>/index.json`, and `/search/query?q=x` must each return 401 with `WWW-Authenticate: Basic`, not a redirect to `cloudflareaccess.com`. With a reader credential (`curl -u <reader-id>` prompts for the password, so it stays out of shell history) they return 200, and a NuGet restore from a clean cache still works.
-   - The Worker's logs show `"auth":"access"` for the gallery's requests and no token, cookie or email address.
+To check sign-in after changing the Access application or the secrets, run the `update` and "either way" checks in [Package gallery](#package-gallery). Also, someone not in the policy must be refused by Access, and the Worker's logs must show `"auth":"access"` for the page's requests and no token, cookie or email address. Some browsers block third-party cookies in private windows; if sign-in loops, allow cookies for the team domain.
 
 To turn Access sign-in off, delete both Worker secrets first, then delete the Access application. The Worker reads its settings on every request, so from then on `/` asks for Basic again. Deleting the application first would leave people at a 401 page on `/` with no way to sign in. Deleting only one secret refuses every token and logs `access-config`, while Basic keeps working.
 
-Tested locally, with made-up team and audience values and a locally generated key pair: the Worker in Miniflare over HTTPS, a sample feed built with Sleet 8.1.0 and the gallery on, and Microsoft Edge driven by Playwright with only the `CF_Authorization` cookie and no Basic credential. The list, filter, package, version, readme and `.nuspec` views loaded, every request from the page carried the cookie and none got 401, an expired cookie gave 401 without a Basic prompt, and NuGet clients still got the Basic challenge. Not tested: Cloudflare Access itself (its login page, redirects, policies, cookie settings and public path overrides), and whether Cloudflare forwards the cookie to the Worker on the paths outside Access. Confirm those on the live site with the checks in step 7.
-
 ## Previews
 
-The owner's rule of 2026-12-23: internal tools have one Worker with Cloudflare Previews turned on, so the owner can see a change before production. Previews are publicly reachable and this repository is public, so a preview must never reach the real feed or its credentials. Cloudflare Previews have their own variables, secrets and bindings; Version URLs do not, and stay off ([Version URLs](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/)).
+Previews are not turned on, and none are planned for this feed: it is an internal tool with one Worker. The steps below stay for reference.
+
+This feed is an exception to the rule that internal tools with one Worker have previews on. If previews are ever wanted: they are publicly reachable and this repository is public, so a preview must never reach the real feed or its credentials. Cloudflare Previews have their own variables, secrets and bindings; Version URLs do not, and stay off ([Version URLs](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/)).
 
 What `cloudflare.config.ts` sets:
 
@@ -238,7 +217,7 @@ To turn previews off, clear **Enable Preview Builds**, then delete each preview 
 - [ ] **O1 — Confirm bucket.** The host is `nuget.jamesconsulting.biz`; confirm the lowercase bucket name and remaining open questions before provisioning.
 - [ ] **O2 — Submit the implementation.** The owner says `jamesconsultingllc/nuget-feed` is now public; submit this implementation through a pull request under its ruleset.
 - [ ] **O3 — Provision R2.** Activate R2 if needed; create a private bucket with public access and `r2.dev` disabled; create an Account token restricted to Object Read & Write on this bucket and expiring in 12 months.
-- [ ] **O4 — Configure and deploy the Worker.** Generate strong reader credentials, set `READ_VERIFIERS` in the Worker dashboard, configure Workers Builds as above (production on `main`; previews only after [Previews](#previews)), deploy on `nuget.jamesconsulting.biz`, enable Always Use HTTPS and HSTS, and consider the Free-plan rate-limit fallback.
+- [ ] **O4 — Configure and deploy the Worker.** Generate strong reader credentials, set `READ_VERIFIERS` in the Worker dashboard, configure Workers Builds as above (production on `main`; previews off), deploy on `nuget.jamesconsulting.biz`, enable Always Use HTTPS and HSTS, and consider the Free-plan rate-limit fallback.
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
 - [ ] **O6 — Run the qualification script.** Use a disposable bucket prefix or a second test bucket; verify Sleet locking, validation, deletion, and `forcePathStyle` behavior before production use.
 - [ ] **O7 — Freeze and export BaGetter.** Pause publish and prune workflows, export every package from a LAN machine, and keep the export archive and manifest offline.
@@ -261,4 +240,4 @@ To turn previews off, clear **Enable Preview Builds**, then delete each preview 
 - [ ] `scripts/verify-feed.py` is not implemented; hash verification through the Worker is required before cutover.
 - [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability. Its `PackageDetailsUriTemplate/5.1.0` resource has the URL shape that `sleet gallery update` wrote to a local Sleet 8.1.0 test feed.
 - [ ] `RUNBOOK.md` is not implemented; token rotation, reader management, lock recovery, restore probing and backup recovery still need an operational runbook.
-- [ ] Cloudflare Access sign-in and Cloudflare Previews are tested only locally. Confirm on the live site that Cloudflare forwards the `CF_Authorization` cookie on the public path overrides, that the overrides match nested paths and query strings, and that a preview reaches only `nuget-feed-preview`, with the checks in [Gallery sign-in with Cloudflare Access](#gallery-sign-in-with-cloudflare-access) and [Previews](#previews).
+- [ ] On the live site, confirm with the `update` and "either way" checks in [Package gallery](#package-gallery) that the public path overrides match nested paths and query strings, and that the page's requests to `registration/...` and `flatcontainer/...` return 200 with the `CF_Authorization` cookie.
