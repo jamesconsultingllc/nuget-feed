@@ -1,6 +1,6 @@
 # Owner and coordinator checklist
 
-This is a checklist only. No infrastructure, account, repository, secret, deployment, feed migration, or consumer configuration action has been performed.
+This checklist was written before any setup was done, and its boxes are not a record of status. One part of the plan has changed since: the copy of packages from BaGetter, the server used before this feed, was dropped. The feed was filled by a fresh publish from the engine instead, and BaGetter is retired. Steps marked **Dropped** or **Changed** below say what that means for them.
 
 ## Configuration values and open owner decisions
 
@@ -16,7 +16,7 @@ The Worker and Sleet configs expose undecided infrastructure as configuration, n
 | Environment protection (Q5) | Use a protected `nuget-feed` environment | Confirm availability and branch restrictions. The design's repository-secret fallback does not satisfy the public-repository owner decision; do not use it for jobs in this repo. |
 | Workers plan (Q6) | Workers Free, 10 ms CPU and 100,000 requests/day | Monitor usage and CPU. The 401-specific WAF rule in O4 is not available on a Free WAF plan; see the plan assessment below. |
 | Invocation logs (Q7) | Disabled pending verification | Verify Cloudflare does not record `Authorization` before considering enabling invocation logs. Application logs exclude credentials and request URLs. |
-| BaGetter rollback window (Q8) | 14 days | Confirm before retirement. |
+| BaGetter rollback window (Q8) | **Dropped.** There was no migration and BaGetter is retired, so there is no window to wait for | None. |
 | macOS credential storage (Q9) | User-level NuGet config with mode `0600` | Follow the macOS steps below on each machine. |
 | Release retention question (Q1) | Keep newest stable release and Desktop pin within five coordinated versions | Read the pin from the current engine mirror for every prune. |
 | Package gallery | Off: the feed was initialized with `galleryenabled:false`. The Worker serves Sleet's page to signed-in readers only once the feed has `index.html` | Decide whether to turn it on; first make the engine changes in [Package gallery](#package-gallery). |
@@ -241,13 +241,13 @@ To turn previews off, clear **Enable Preview Builds**, then delete each preview 
 - [ ] **O4 — Configure and deploy the Worker.** Generate strong reader credentials, set `READ_VERIFIERS` in the Worker dashboard, configure Workers Builds as above (production on `main`; previews only after [Previews](#previews)), deploy on `nuget.jamesconsulting.biz`, enable Always Use HTTPS and HSTS, and consider the Free-plan rate-limit fallback.
 - [ ] **O5 — Configure repository environments and secrets.** In `anonymize`, create the `nuget-feed` environment restricted to `develop`; set `R2_FEED_ACCESS_KEY_ID` and `R2_FEED_SECRET_ACCESS_KEY` there and `JCFEED_READ` at repository scope. Add `JCFEED_READ` to `anonymize-desktop`. Do not put values in this repo.
 - [ ] **O6 — Run the qualification script.** Use a disposable bucket prefix or a second test bucket; verify Sleet locking, validation, deletion, and `forcePathStyle` behavior before production use.
-- [ ] **O7 — Freeze and export BaGetter.** Pause publish and prune workflows, export every package from a LAN machine, and keep the export archive and manifest offline.
-- [ ] **O8 — Seed and verify the feed.** After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Confirm the Worker in the source `baseURI` reads the same bucket as Sleet and keep all other writers paused. Set `NUGET_FEED_USERNAME` and `NUGET_FEED_PASSWORD` in the process environment to a Worker reader credential without recording it in shell history or logs. Run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it checks existing packages by hash, pushes missing packages without `--skip-existing` or `--force`, runs Sleet validate, and rechecks destination hashes. A mismatch or failed push stops the migration. Staging requires a filesystem supporting hard links; use `--staging-dir` to choose one with enough space. Unset the reader credential afterward. Verify every package hash independently through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly. The gallery stays off here; to add it later, see [Package gallery](#package-gallery).
-- [ ] **O9 — Merge migration and resume publishing.** Merge the migration changes and resume publish workflows; verify the next dual-publish cycle and restore probe.
+- **O7 — Freeze and export BaGetter. Dropped.** No packages are exported or copied from BaGetter. The feed is filled by the engine's publish workflow.
+- [ ] **O8 — Seed and verify the feed. Changed:** the feed was filled by a fresh publish, so the `migrate-feed.py` run below is not needed. It is kept while the script is. After configuring credentials and `CLOUDFLARE_ACCOUNT_ID`, initialize the configured source with the gallery disabled: `dotnet sleet init --config eng/sleet.json --source feed --set galleryenabled:false`. Confirm the Worker in the source `baseURI` reads the same bucket as Sleet and keep all other writers paused. Set `NUGET_FEED_USERNAME` and `NUGET_FEED_PASSWORD` in the process environment to a Worker reader credential without recording it in shell history or logs. Run `python3 scripts/migrate-feed.py --export-dir <export-dir> --config eng/sleet.json --source feed --apply`; it checks existing packages by hash, pushes missing packages without `--skip-existing` or `--force`, runs Sleet validate, and rechecks destination hashes. A mismatch or failed push stops the migration. Staging requires a filesystem supporting hard links; use `--staging-dir` to choose one with enough space. Unset the reader credential afterward. Verify every package hash independently through the Worker with `scripts/verify-feed.py` once implemented. Do not push the export directory directly. The gallery stays off here; to add it later, see [Package gallery](#package-gallery).
+- [ ] **O9 — Publish to this feed. Changed:** there is no migration to merge and no dual publish. The engine publishes to this feed only; verify a publish cycle and a restore probe.
 - [ ] **O10 — Approve the consumer cutover.** Merge the config switch only after clean-cache restore passes on all four runner types.
 - [ ] **O11 — Configure owner machines.** Add each machine's credential to its user-level NuGet config using the macOS steps above, then use the fresh-packages-directory credential check above.
-- [ ] **O12 — Configure Claude cloud.** Add the `claude-cloud` network secret for `nuget.jamesconsulting.biz`, remove obsolete BaGetter/LAN assumptions from setup scripts, and verify with a fresh session restore.
-- [ ] **O13 — Retire BaGetter after rollback.** After 14 days without BaGetter reads, merge its removal, delete `BAGETTER_API_KEY`, shut BaGetter down, and retain the export archive.
+- [ ] **O12 — Configure Claude cloud. Changed:** this no longer waits for a migration. Add the `claude-cloud` network secret for `nuget.jamesconsulting.biz`, remove any BaGetter settings left in setup scripts, and verify with a fresh session restore.
+- [ ] **O13 — Retire BaGetter. Changed:** BaGetter is retired, with no rollback window and no export archive. Confirm that `BAGETTER_API_KEY` is deleted and the server is shut down.
 - [ ] **O14 — Set operational reminders/schedule.** Add the R2 token expiry to `RUNBOOK.md` with a reminder 30 days beforehand, and schedule a daily restore probe in an appropriate private repository. This public repository must not use self-hosted runners.
 
 ## Owner decision from the final design
@@ -257,7 +257,7 @@ To turn previews off, clear **Enable Preview Builds**, then delete each preview 
 ## Implementation gaps
 
 - [ ] `scripts/new-credential.mjs` is not implemented; credential generation remains an owner operation and needs a reviewed local helper.
-- [ ] `scripts/bagetter-export.py` is not implemented; a LAN-only exporter and manifest producer are required before migration.
+- `scripts/bagetter-export.py`: **Dropped.** It was never written, and without a migration no exporter is needed.
 - [ ] `scripts/verify-feed.py` is not implemented; hash verification through the Worker is required before cutover.
 - [ ] `scripts/make-fixture.sh` and a real Sleet 8.1.0 fixture are not implemented; the existing `test/fixtures/feed/index.json` is a hand-written stand-in and does not establish Sleet interoperability. Its `PackageDetailsUriTemplate/5.1.0` resource has the URL shape that `sleet gallery update` wrote to a local Sleet 8.1.0 test feed.
 - [ ] `RUNBOOK.md` is not implemented; token rotation, reader management, lock recovery, restore probing and backup recovery still need an operational runbook.
