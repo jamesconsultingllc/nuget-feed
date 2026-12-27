@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Validate a BaGetter export, then copy its packages into the Sleet feed."""
+"""Validate a BaGetter export, then copy its packages into the Sleet feed.
+
+Not used: that migration was dropped, and the feed was filled by a fresh publish.
+"""
 
 from __future__ import annotations
 
